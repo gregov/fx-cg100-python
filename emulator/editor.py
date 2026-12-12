@@ -159,7 +159,7 @@ class Editor(tk.Frame):
         tree_scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self.tree.tag_configure("other", foreground="#8a8f98")
-        self.tree.bind("<Double-1>", self._tree_open)
+        self.tree.bind("<ButtonRelease-1>", self._tree_click)
         self.tree.bind("<Return>", self._tree_open)
         self.tree.bind("<Button-2>", self._tree_menu)
         self.tree.bind("<Button-3>", self._tree_menu)
@@ -203,7 +203,7 @@ class Editor(tk.Frame):
         self.hint = tk.Frame(body, bg=TEXT_BG)          # shown over the text area while no file is open
         tk.Label(self.hint, text="No file open", bg=TEXT_BG, fg="#6b7280",
                  font=("Helvetica", 14, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
-        tk.Label(self.hint, text="Double-click a file in the list to edit it.", bg=TEXT_BG, fg="#8a8f98",
+        tk.Label(self.hint, text="Click a file in the list to edit it.", bg=TEXT_BG, fg="#8a8f98",
                  font=("Helvetica", 12)).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 14))
         for row, (keys, what) in enumerate((("N", "new program"), ("R", "save and run the open file"),
                                             ("S", "save"), ("F", "find"), ("E", "hide this panel")), 2):
@@ -297,7 +297,7 @@ class Editor(tk.Frame):
 
     def _update_status(self):
         if not self.path:
-            self.status.configure(text="Double-click a file in the list to edit it.", fg="#555555")
+            self.status.configure(text="Click a file in the list to edit it.", fg="#555555")
             return
         t = self.text
         line, col = t.index("insert").split(".")
@@ -537,6 +537,14 @@ class Editor(tk.Frame):
             else:
                 self.text.focus_set()
             return "break"
+        return None
+
+    def _tree_click(self, event):
+        if event.state & 0x4:                   # Control-click is the context menu on macOS
+            return None
+        row = self.tree.identify_row(event.y)
+        if row and self.tree.identify_region(event.x, event.y) in ("tree", "cell"):
+            return self._tree_open()
         return None
 
     def _tree_menu(self, event):
