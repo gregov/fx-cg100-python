@@ -1,14 +1,17 @@
 #!/bin/sh
-# Builds the release archives from the committed files plus the MicroPython binaries.
+# Builds the Linux archive and the programs archive, and checksums everything that goes
+# into the release.
 #
-#   package.sh VERSION BINARIES_DIR OUT_DIR
+#   package.sh VERSION BINARIES_DIR OUT_DIR [APPS_DIR]
 #
-# BINARIES_DIR holds micropython-windows.exe, micropython-linux, micropython-macos and
-# MICROPYTHON-LICENSE (what emulator/build_micropython.sh makes, see release.yml).
+# BINARIES_DIR holds micropython-linux and MICROPYTHON-LICENSE (what
+# emulator/build_micropython.sh makes, see release.yml).
+# APPS_DIR, if given, holds the macOS .dmg and Windows .zip that packaging/build_app.py made
+# on those systems; they are copied to OUT_DIR so SHA256SUMS covers them.
 # Run it from the repository root. OUT_DIR gets, for version v1.2.3:
-#   fx-cg100-python-v1.2.3-windows-x64.zip       emulator + programs + docs, Windows
-#   fx-cg100-python-v1.2.3-macos-arm64.tar.gz    the same, macOS (Apple silicon)
-#   fx-cg100-python-v1.2.3-linux-x64.tar.gz      the same, Linux
+#   fx-cg100-python-v1.2.3-macos-arm64.dmg       the macOS app           (from APPS_DIR)
+#   fx-cg100-python-v1.2.3-windows-x64.zip       the Windows app         (from APPS_DIR)
+#   fx-cg100-python-v1.2.3-linux-x64.tar.gz      emulator + programs + docs, run with Python
 #   fx-cg100-python-v1.2.3-programs.zip          only storage/, to copy to the calculator
 #   SHA256SUMS
 set -eu
@@ -34,14 +37,14 @@ bundle() {   # PLATFORM BINARY-FILE: stage-PLATFORM/NAME/ = the files + that pla
     chmod +x "$stage/$NAME/emulator/build/$2"
 }
 
-bundle windows-x64 micropython-windows.exe
-bundle macos-arm64 micropython-macos
 bundle linux-x64 micropython-linux
 
-(cd "$WORK/stage-windows-x64" && zip -qr "$OUT/$NAME-windows-x64.zip" "$NAME")
-(cd "$WORK/stage-macos-arm64" && tar -czf "$OUT/$NAME-macos-arm64.tar.gz" "$NAME")
 (cd "$WORK/stage-linux-x64" && tar -czf "$OUT/$NAME-linux-x64.tar.gz" "$NAME")
 (cd "$WORK/$NAME" && zip -qr "$OUT/$NAME-programs.zip" storage)
+
+if [ -n "${4:-}" ]; then
+    cp "$4"/* "$OUT/"
+fi
 
 cd "$OUT"
 if command -v sha256sum >/dev/null 2>&1; then

@@ -16,7 +16,28 @@ The emulator runs a program in the calculator's own MicroPython 1.9.4.
 | [storage/](storage/) | The programs, one folder each, with only the files that go onto the calculator. Notes about them are in [docs/programs/](docs/programs/README.md). |
 | [emulator/](emulator/) | The emulator for macOS and Windows. See [emulator/README.md](emulator/README.md). |
 
-## Quick start
+## Install the app (macOS and Windows)
+
+Download the latest file from the [Releases](../../releases) page. Nothing else needs
+installing: Python, MicroPython and the emulator are inside.
+
+* **macOS** (Apple silicon): open the `.dmg`, drag **GRAPH MATH+** to Applications, and start it
+  like any app. The app is not notarized, so the first time Gatekeeper refuses it: right-click
+  the app > **Open** > **Open** (or **System Settings > Privacy & Security > Open Anyway**).
+  If macOS says the app is "damaged", run
+  `xattr -dr com.apple.quarantine "/Applications/GRAPH MATH+.app"` once.
+* **Windows** (64-bit): unzip the `.zip` anywhere and double-click `GRAPH MATH+.exe`. SmartScreen
+  may warn about an unknown publisher: **More info > Run anyway**. To get an icon on the desktop
+  or in the Start menu, right-click the `.exe` > Send to > Desktop (create shortcut) or Pin to Start.
+
+The first start copies the programs to `Documents/GRAPH MATH+ programs`; that is the folder the
+editor changes. Updating the app does not touch it. Delete the folder to get the original
+programs back.
+
+To build the app yourself, see [packaging/](packaging/README.md). The sections below are for
+running from the source.
+
+## Quick start (from source)
 
 ```sh
 # Once: build MicroPython 1.9.4 (needs git, make and a C compiler)

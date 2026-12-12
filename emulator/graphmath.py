@@ -30,10 +30,18 @@ import procctl
 import skin
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
+FROZEN = getattr(sys, "frozen", False)     # running as the packaged app (packaging/build_app.py)
+if FROZEN:
+    # HERE is the app's resource folder (runtime/ and build/ were bundled into it). The
+    # programs live in the user's Documents so they can be edited and survive an update.
+    import appdata
+    STORAGE = appdata.programs_folder(os.path.join(HERE, "storage"))
+    ROOT = os.path.dirname(STORAGE)
+else:
+    ROOT = os.path.dirname(HERE)
+    STORAGE = os.path.join(ROOT, "storage")
 RUNTIME = os.path.join(HERE, "runtime")
 BOOTSTRAP = os.path.join(RUNTIME, "bootstrap.py")
-STORAGE = os.path.join(ROOT, "storage")
 # Built by emulator/build_micropython.sh (AC-safe interrupts, native random).
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
@@ -840,6 +848,8 @@ def main(argv=None):
                  % (args.micropython, BUILD_HINT))
     program = find_program(args.program) if args.program else None
 
+    if FROZEN:
+        appdata.prepare_process()
     if WINDOWS:     # draw at the real pixel size instead of letting Windows stretch the window
         try:
             import ctypes

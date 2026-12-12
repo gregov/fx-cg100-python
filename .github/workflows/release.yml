@@ -1,7 +1,8 @@
 name: Release
 
 # Pushing a tag such as v1.0.0 builds MicroPython 1.9.4 for Windows, Linux and macOS,
-# play-tests the programs, and publishes a GitHub release with the downloads attached.
+# play-tests the programs, builds the double-clickable macOS and Windows apps
+# (packaging/build_app.py), and publishes a GitHub release with the downloads attached.
 # "Run workflow" (workflow_dispatch) does everything except publish, and keeps the
 # archives as a build artifact, to try the pipeline before tagging.
 
@@ -59,9 +60,65 @@ jobs:
       # Fails if a program ends with an error, MemoryError, a crash or a timeout.
       - run: python3 emulator/testgames.py --strict --calls 300 storage
 
+  app-macos:
+    name: App (macOS)
+    needs: [build-macos, build-linux-windows]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"      # python.org build, with tkinter
+      - uses: actions/download-artifact@v4
+        with:
+          name: micropython-macos
+          path: emulator/build
+      - uses: actions/download-artifact@v4
+        with:
+          name: micropython-linux-windows
+          path: emulator/build
+      - run: pip install pyinstaller pillow
+      - run: chmod +x emulator/build/micropython-macos
+      - name: Build
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then V=$GITHUB_REF_NAME; else V=dev-$(git rev-parse --short HEAD); fi
+          python packaging/build_app.py "$V" --out apps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-macos
+          path: apps/*
+          if-no-files-found: error
+
+  app-windows:
+    name: App (Windows)
+    needs: build-linux-windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: micropython-linux-windows
+          path: emulator/build
+      - run: pip install pyinstaller pillow
+      - name: Build
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then V=$GITHUB_REF_NAME; else V=dev-$(git rev-parse --short HEAD); fi
+          python packaging/build_app.py "$V" --out apps
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-windows
+          path: apps/*
+          if-no-files-found: error
+
   release:
     name: Package and publish
-    needs: [build-linux-windows, build-macos, test]
+    needs: [build-linux-windows, build-macos, test, app-macos, app-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write          # create the release
@@ -72,6 +129,11 @@ jobs:
           pattern: micropython-*
           path: binaries
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: app-*
+          path: apps
+          merge-multiple: true
       - name: Version
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -80,7 +142,7 @@ jobs:
             echo "VERSION=dev-$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
           fi
       - name: Package
-        run: .github/scripts/package.sh "$VERSION" binaries dist
+        run: .github/scripts/package.sh "$VERSION" binaries dist apps
       - uses: actions/upload-artifact@v4
         with:
           name: release-files
