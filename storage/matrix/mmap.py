@@ -21,8 +21,8 @@ class MapView(View):
             self.sel = self.toward(k)
             self.dirty = True
         elif inp.ok() and self.sel != self.flow.g.loc:
-            self.close()
             self.flow.go(self.sel)
+            self.close()
         elif inp.back():
             self.close()
 
