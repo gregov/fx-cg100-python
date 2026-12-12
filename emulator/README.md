@@ -66,7 +66,7 @@ On Windows type `python emulator\graphmath.py ...` (or `py -3`) with backslashes
 |---|---|---|
 | `--heap SIZE` | `62k` | Calculator heap to emulate. 62 KB is the least the calculator is known to have ([../docs/heap.md](../docs/heap.md)). The macOS build is 64-bit, so the emulator gives it 1.5 × SIZE + 7 KB to match. |
 | `--host-heap SIZE` | – | Pass this `-X heapsize` to MicroPython unchanged instead. |
-| `--scale N` | fit screen | Size of the calculator. 1.0 is the size of the product photo (870 px tall); the default fits the screen height. The look is drawn by [skin.py](skin.py) from that photo. |
+| `--scale N` | fit screen | Size of the calculator. 1.0 is the size of the product photo (870 px tall); the default fits the screen height. Also in **View > Calculator size** (50–200 %, or Fit to screen) and with Cmd/Ctrl + `+` / `-`, which resize the window while it runs (sizes too big for your display are greyed out, and `--scale` is capped the same way). The **Editor**, **Shell** and **Screen** buttons under the calculator show or hide those panels. The Screen panel (also View > Screen panel) is the 384 × 192 drawing alone, magnified by a whole number, 2×–6× (View > Screen panel zoom), so each calculator pixel is a sharp square; the calculator shrinks to make room when needed. The look is drawn by [skin.py](skin.py) from that photo. |
 | `--speed PERCENT` | `100` | Run programs at this percent of full speed (1-100). Also the **Speed** menu, which can change it while a program runs. It pauses and resumes the MicroPython process in a 40 ms cycle, so it slows tight loops too. Timing in the program (`time.sleep`) is unaffected by the pauses, but everything else slows down. |
 | `--micropython PATH` | see above | Interpreter binary. |
 

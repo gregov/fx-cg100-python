@@ -73,8 +73,55 @@ MONO = "Menlo" if MACOS else "Consolas" if WINDOWS else "DejaVu Sans Mono"   # T
 # a Tk key event's state.
 MOD, MOD_NAME, MOD_MASK = ("Command", "Cmd", 0x8) if MACOS else ("Control", "Ctrl", 0x4)
 
+# Height of the button row under the calculator, and what the window needs besides the
+# calculator (title bar, menu bar, dock), in pixels. They decide the biggest size that fits.
+TOOLBAR_H = 44
+WINDOW_MARGIN = 90 if MACOS else 120      # macOS: menu bar and title bar; elsewhere also a taskbar
+
+TOOLBAR_FG, TOOLBAR_ON = "#3b3f47", "#1d4ed8"     # icon colours: panel hidden / shown
+
+
+def toolbar_icon(kind, color, size=20):
+    """A small line icon for the panel buttons: 'editor' (a page of text) or 'shell'
+    (a terminal prompt). Drawn large, then reduced, so the lines are smooth."""
+    k = 8
+    im = Image.new("RGBA", (size * k, size * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    f = size * k / 160.0
+    w = max(1, round(11 * f))
+
+    def pts(*p):
+        return [(x * f, y * f) for x, y in p]
+
+    if kind == "editor":
+        d.line(pts((94, 16), (36, 16), (36, 144), (124, 144), (124, 46), (94, 16)),
+               fill=color, width=w, joint="curve")
+        d.line(pts((94, 16), (94, 46), (124, 46)), fill=color, width=w, joint="curve")
+        for y, x1 in ((80, 104), (100, 104), (120, 84)):
+            d.line(pts((56, y), (x1, y)), fill=color, width=w)
+    elif kind == "screen":
+        d.rounded_rectangle([14 * f, 24 * f, 146 * f, 108 * f], radius=12 * f,
+                            outline=color, width=w)
+        d.line(pts((80, 108), (80, 134)), fill=color, width=w)
+        d.line(pts((50, 138), (110, 138)), fill=color, width=w)
+        for x, y in ((46, 50), (70, 50), (94, 50), (58, 74), (82, 74), (106, 74)):   # pixels
+            d.rectangle([x * f, y * f, (x + 12) * f, (y + 12) * f], fill=color)
+    else:
+        d.rounded_rectangle([12 * f, 28 * f, 148 * f, 132 * f], radius=18 * f,
+                            outline=color, width=w)
+        d.line(pts((40, 60), (66, 80), (40, 100)), fill=color, width=w, joint="curve")
+        d.line(pts((78, 104), (110, 104)), fill=color, width=w)
+    return im.resize((size, size), Image.LANCZOS)
+
+
 # Speed menu choices, in percent of full speed.
 SPEEDS = (100, 75, 50, 25, 10, 5, 2, 1)
+
+# Screen size choices, in percent of the product photo (View > Screen size).
+SIZES = tuple(range(50, 201, 10))
+
+# Zoom choices for the large screen window: whole screen pixels per calculator pixel.
+BIG_ZOOMS = (2, 3, 4, 5, 6)
 THROTTLE_MS = 40    # length of one run/pause cycle when throttled
 
 AC = 65    # raises KeyboardInterrupt in the program; never sent to getkey()
@@ -239,6 +286,8 @@ class Emulator:
         self.speed_var = tk.IntVar(value=self.speed)
         self.shell_var = tk.BooleanVar(value=False)   # Shell panel hidden until needed
         self.editor_var = tk.BooleanVar(value=False)  # Editor panel; main() shows it unless --no-editor
+        self.big_var = tk.BooleanVar(value=False)     # screen panel: the drawing, magnified
+        self.big_zoom = tk.IntVar(value=0)            # its zoom: whole screen pixels per pixel
         self.shell_user_hid = False    # user closed the panel during this run
         self.paused = False            # program process is suspended by the throttle
         self.status_text = ""          # state shown in the status bar, before the speed
@@ -246,10 +295,8 @@ class Emulator:
         self.micropython = micropython
         self.linter = lint.Linter(micropython)
         self.heap = heap
-        if scale <= 0:      # fit the window to the screen: the case is tall and narrow
-            view_h = skin.VIEW[3] - skin.VIEW[1]
-            scale = max(0.5, min(1.25, (root.winfo_screenheight() - 130) / view_h))
-        self.scale = scale
+        self.scale = min(scale, self._max_scale()) if scale > 0 else self._fit_scale()
+        self.size_var = tk.StringVar(value=self._size_key(self.scale))
         self.pressed_code = None
         self._sprites = {}
         self.fonts = load_fonts()
@@ -313,6 +360,25 @@ class Emulator:
                              variable=self.editor_var, command=self.toggle_editor)
         view.add_checkbutton(label="Shell panel", accelerator=MOD_NAME + "+L",
                              variable=self.shell_var, command=self.toggle_shell)
+        view.add_checkbutton(label="Screen panel", accelerator=MOD_NAME + "+B",
+                             variable=self.big_var, command=self.toggle_big)
+        zoom = tk.Menu(view, tearoff=0, postcommand=lambda: self._enable_zooms(zoom))
+        for z in BIG_ZOOMS:
+            zoom.add_radiobutton(label="%d\u00d7  (%d \u00d7 %d)" % (z, 384 * z, 192 * z),
+                                 variable=self.big_zoom, value=z,
+                                 command=lambda z=z: self.set_big_zoom(z))
+        view.add_cascade(label="Screen panel zoom", menu=zoom)
+        view.add_separator()
+        size = tk.Menu(view, tearoff=0)
+        size.add_radiobutton(label="Fit to screen", variable=self.size_var, value="fit",
+                             command=lambda: self.set_scale(0))
+        for pct in SIZES:
+            size.add_radiobutton(label="%d%%" % pct, variable=self.size_var, value=str(pct),
+                                 command=lambda p=pct: self.set_scale(p / 100))
+        size.configure(postcommand=lambda: self._enable_sizes(size))
+        view.add_cascade(label="Calculator size", menu=size)
+        view.add_command(label="Bigger", accelerator=MOD_NAME + "++", command=lambda: self.step_scale(1))
+        view.add_command(label="Smaller", accelerator=MOD_NAME + "+-", command=lambda: self.step_scale(-1))
         bar.add_cascade(label="View", menu=view)
         self.root.config(menu=bar)
         self.root.bind_all("<%s-n>" % MOD, lambda e: self.new_program())
@@ -321,6 +387,11 @@ class Emulator:
         self.root.bind_all("<%s-S>" % MOD, lambda e: self.save_screenshot())
         self.root.bind_all("<%s-r>" % MOD, lambda e: self.run_key())
         self.root.bind_all("<%s-period>" % MOD, lambda e: self.stop())
+        for key in ("plus", "equal", "KP_Add"):
+            self.root.bind_all("<%s-%s>" % (MOD, key), lambda e: self.step_scale(1))
+        for key in ("minus", "KP_Subtract"):
+            self.root.bind_all("<%s-%s>" % (MOD, key), lambda e: self.step_scale(-1))
+        self.root.bind_all("<%s-b>" % MOD, lambda e: self.toggle_big(flip=True))
         self.root.bind_all("<%s-e>" % MOD, lambda e: self.toggle_editor(flip=True))
         self.root.bind_all("<%s-l>" % MOD, lambda e: self.toggle_shell(flip=True))
 
@@ -346,8 +417,9 @@ class Emulator:
         width, height = skin.view_size(s)
         face = tk.Canvas(calc, width=width, height=height, bg=BG, highlightthickness=0)
         face.pack()
+        self._build_toolbar(calc)
         self._body = ImageTk.PhotoImage(skin.render_body(s))
-        face.create_image(0, 0, anchor="nw", image=self._body)
+        self.body_item = face.create_image(0, 0, anchor="nw", image=self._body)
         lx, ly = skin.to_view(skin.LCD[0], skin.LCD[1])
         self.lcd_item = face.create_image(round(lx * s), round(ly * s), anchor="nw")
         self.press_item = face.create_image(0, 0, anchor="nw", state="hidden")
@@ -360,6 +432,12 @@ class Emulator:
         # whichever are switched on and shares the height between them.
         self.right = tk.Frame(self.root, bg=BODY)
         self.right.columnconfigure(0, weight=1)
+        self.right.grid_propagate(False)   # _apply_panels() sizes the column
+        # The magnified screen: a canvas with a thin frame, above the Editor and Shell.
+        self.screen_frame = tk.Frame(self.right, bg="#c8cbd2")
+        self.big_canvas = tk.Canvas(self.screen_frame, bg="#000000", highlightthickness=0)
+        self.big_canvas.pack(padx=1, pady=1)
+        self.big_item = self.big_canvas.create_image(0, 0, anchor="nw")
         self.editor = editor.Editor(self.right, STORAGE, self.linter, on_run=self.run_editor,
                                     bg=BODY, mono=MONO, mod=MOD)
         shell = self.shell = tk.Frame(self.right, bg=BODY)
@@ -402,6 +480,145 @@ class Emulator:
         self.shell_user_hid = False
         self._apply_shell()
 
+    def _build_toolbar(self, parent):
+        """Two buttons under the calculator that show or hide the Editor and Shell panels."""
+        bar = tk.Frame(parent, bg=BG, height=TOOLBAR_H)
+        bar.pack(fill=tk.X, side=tk.BOTTOM)
+        bar.pack_propagate(False)
+        bar.columnconfigure((0, 1, 2), weight=1, uniform="tb")
+        bar.rowconfigure(0, weight=1)
+        self._icons = {}
+        self._toolbar = {}
+        for col, (kind, label, var, flip) in enumerate((
+                ("editor", "Editor", self.editor_var, self.toggle_editor),
+                ("shell", "Shell", self.shell_var, self.toggle_shell),
+                ("screen", "Screen", self.big_var, self.toggle_big))):
+            for on, color in ((False, TOOLBAR_FG), (True, TOOLBAR_ON)):
+                self._icons[kind, on] = ImageTk.PhotoImage(toolbar_icon(kind, color))
+            b = tk.Label(bar, text=" " + label, image=self._icons[kind, False], compound=tk.LEFT,
+                         font=("Helvetica", 12), cursor="hand2", bd=0, padx=4)
+            b.grid(row=0, column=col, sticky="nsew", padx=(10 if col == 0 else 4, 10 if col == 2 else 4),
+                   pady=6)
+            b.bind("<ButtonPress-1>", lambda e, f=flip: f(flip=True))
+            self._toolbar[kind] = b
+            var.trace_add("write", lambda *a: self._sync_toolbar())
+        self._sync_toolbar()
+
+    def _sync_toolbar(self):
+        """Show each button pressed while its panel is open, also when a menu or key changed it."""
+        for kind, var in (("editor", self.editor_var), ("shell", self.shell_var),
+                          ("screen", self.big_var)):
+            on = var.get()
+            self._toolbar[kind].configure(image=self._icons[kind, on],
+                                          bg="#dbe5fb" if on else "#e4e5e9",
+                                          fg=TOOLBAR_ON if on else TOOLBAR_FG)
+
+    def _max_scale(self):
+        """Biggest size whose window still fits this display (height and width)."""
+        view_w, view_h = skin.VIEW[2] - skin.VIEW[0], skin.VIEW[3] - skin.VIEW[1]
+        by_height = (self.root.winfo_screenheight() - WINDOW_MARGIN - TOOLBAR_H) / view_h
+        panel = self._panel_width(self.big_zoom.get()) if self.big_var.get() else 0
+        by_width = (self.root.winfo_screenwidth() - 40 - panel) / view_w
+        return max(0.3, min(by_height, by_width))
+
+    def toggle_big(self, flip=False):
+        """View > Screen panel: the 384 x 192 drawing alone, magnified by a whole number so
+        every calculator pixel is a crisp square, above the Editor and Shell."""
+        if flip:
+            self.big_var.set(not self.big_var.get())
+        if self.big_var.get():
+            if self.big_zoom.get() == 0:
+                self.big_zoom.set(self._default_zoom())
+            self.set_big_zoom(self.big_zoom.get())
+        else:
+            self._apply_panels()
+
+    def _zoom_fits(self, z, min_scale, reserve=150):
+        """Does zoom z fit this display next to a calculator drawn at least min_scale big,
+        and still leave `reserve` px of height for the Editor or Shell?"""
+        view_w = skin.VIEW[2] - skin.VIEW[0]
+        width_left = self.root.winfo_screenwidth() - 40 - self._panel_width(z)
+        height_ok = LCD_H * z + 2 <= self.root.winfo_screenheight() - WINDOW_MARGIN - 24 - reserve
+        return height_ok and width_left >= min_scale * view_w
+
+    @staticmethod
+    def _panel_width(z):
+        return LCD_W * z + 2 + 12      # the picture, its frame and the gap to the calculator
+
+    def _default_zoom(self):
+        """The biggest zoom that leaves the calculator at 70 % or more and, with the Editor
+        open, 400 px of height to work in; at least 2x. View > Screen panel zoom can go further."""
+        reserve = 400 if self.editor_var.get() else 150
+        return max([z for z in BIG_ZOOMS if self._zoom_fits(z, 0.7, reserve)] or [BIG_ZOOMS[0]])
+
+    def set_big_zoom(self, z):
+        """Show the panel at zoom z, making the calculator smaller if it must give way."""
+        z = max([x for x in BIG_ZOOMS if x <= z and self._zoom_fits(x, 0.5)] or [BIG_ZOOMS[0]])
+        self.big_zoom.set(z)
+        self.big_var.set(True)
+        self.big_canvas.configure(width=LCD_W * z, height=LCD_H * z)
+        self._render_big()
+        self.set_scale(min(self.scale, self._max_scale()))   # shrinks the calculator if needed
+        self._apply_panels()
+
+    def _enable_zooms(self, menu):
+        """Grey out the zooms that do not fit this display."""
+        for i, z in enumerate(BIG_ZOOMS):
+            menu.entryconfigure(i, state=tk.NORMAL if self._zoom_fits(z, 0.5) else tk.DISABLED)
+
+    def _render_big(self):
+        z = self.big_zoom.get()
+        if not self.big_var.get() or z == 0:
+            return
+        self._big_photo = ImageTk.PhotoImage(self.front.resize((LCD_W * z, LCD_H * z), Image.NEAREST))
+        self.big_canvas.itemconfigure(self.big_item, image=self._big_photo)
+
+    def _fit_scale(self):
+        """The default size: as big as fits the screen, but no more than 125%."""
+        return max(0.3, min(1.25, self._max_scale()))
+
+    def _enable_sizes(self, menu):
+        """Grey out the sizes that are bigger than the display."""
+        limit = self._max_scale() + 1e-6
+        for i, pct in enumerate(SIZES, start=1):       # entry 0 is "Fit to screen"
+            menu.entryconfigure(i, state=tk.NORMAL if pct / 100 <= limit else tk.DISABLED)
+
+    @staticmethod
+    def _size_key(scale):
+        pct = round(scale * 100)
+        return str(pct) if pct in SIZES else "fit"
+
+    def set_scale(self, scale):
+        """View > Screen size: redraw the calculator at another size (0 = fit the screen)."""
+        fit = scale <= 0
+        scale = self._fit_scale() if fit else max(0.3, min(self._max_scale(), scale))
+        self.size_var.set("fit" if fit else self._size_key(scale))
+        if abs(scale - self.scale) < 1e-6:
+            return
+        self.scale = scale
+        self._sprites.clear()
+        self.release()
+        width, height = skin.view_size(scale)
+        self.top.configure(width=width, height=height)
+        self._body = ImageTk.PhotoImage(skin.render_body(scale))
+        self.top.itemconfigure(self.body_item, image=self._body)
+        lx, ly = skin.to_view(skin.LCD[0], skin.LCD[1])
+        self.top.coords(self.lcd_item, round(lx * scale), round(ly * scale))
+        self.calc_width = width
+        self.refresh_lcd()
+        self._apply_panels()
+
+    def step_scale(self, direction):
+        """Next larger (+1) or smaller (-1) entry of the size list."""
+        steps = [p / 100 for p in SIZES if p / 100 <= self._max_scale() + 1e-6] or [self._max_scale()]
+        if direction > 0:
+            bigger = [p for p in steps if p > self.scale + 1e-6]
+            if bigger:
+                self.set_scale(bigger[0])
+        else:
+            smaller = [p for p in steps if p < self.scale - 1e-6]
+            self.set_scale(smaller[-1] if smaller else steps[0])
+
     def toggle_editor(self, flip=False):
         """View > Editor panel. Hiding it keeps the open file, but asks about unsaved changes."""
         if flip:
@@ -415,19 +632,34 @@ class Emulator:
 
     def _apply_panels(self):
         show_editor, show_shell = self.editor_var.get(), self.shell_var.get()
-        self.editor.grid_remove()
-        self.shell.grid_remove()
+        show_screen = self.big_var.get() and self.big_zoom.get() > 0
+        for w in (self.screen_frame, self.editor, self.shell):
+            w.grid_remove()
+        below = show_editor or show_shell
+        if show_screen:
+            self.screen_frame.grid(row=0, column=0, pady=(0, 8 if below else 0))
         if show_editor:
-            self.editor.grid(row=0, column=0, sticky="nsew", pady=(0, 8 if show_shell else 0))
+            self.editor.grid(row=1, column=0, sticky="nsew", pady=(0, 8 if show_shell else 0))
         if show_shell:
-            self.shell.grid(row=1, column=0, sticky="nsew")
-        self.right.rowconfigure(0, weight=3 if show_editor else 0)
-        self.right.rowconfigure(1, weight=1 if show_shell else 0)
-        if show_editor or show_shell:
+            self.shell.grid(row=2, column=0, sticky="nsew")
+        self.right.rowconfigure(0, weight=0)
+        self.right.rowconfigure(1, weight=3 if show_editor else 0)
+        self.right.rowconfigure(2, weight=1 if show_shell else 0)
+        # The column has a fixed size: as tall as the calculator, or taller when the screen
+        # needs it, but never more than the display allows.
+        width = max(740 if show_editor else 0, 420 if show_shell else 0,
+                    LCD_W * self.big_zoom.get() + 2 if show_screen else 0)
+        wanted = ((LCD_H * self.big_zoom.get() + 2 + (8 if below else 0)) if show_screen else 0) \
+            + (250 if show_editor else 0) + (8 if show_editor and show_shell else 0) \
+            + (150 if show_shell else 0)
+        calc_h = skin.view_size(self.scale)[1] + TOOLBAR_H - 24
+        limit = self.root.winfo_screenheight() - WINDOW_MARGIN - 24
+        self.right.configure(width=width, height=max(calc_h, min(wanted, limit)))
+        if show_screen or below:
             self.right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 12), pady=12)
         else:
             self.right.pack_forget()
-        self.root.minsize(self.calc_width + (740 if show_editor else 420 if show_shell else 0), 600)
+        self.root.minsize(self.calc_width + (width + 12 if show_screen or below else 0), 600)
         self.root.geometry("")         # refit the window to its contents
 
     def _apply_shell(self):
@@ -783,6 +1015,7 @@ class Emulator:
         img = skin.render_lcd(self.front, self.scale, self.status_text, self.speed)
         self._photo = ImageTk.PhotoImage(img)
         self.top.itemconfigure(self.lcd_item, image=self._photo)
+        self._render_big()
 
     def set_status(self, text):
         self.status_text = text
