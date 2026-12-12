@@ -4,7 +4,7 @@ Python programs for the GRAPH MATH+ graphing calculator (sold outside France as 
 fx-CG100), documentation for its Python app, and an emulator (macOS and Windows) to run
 the programs on a computer.
 
-![The emulator: the calculator on the left; on the right the editor, with the linter flagging random.shuffle, which the calculator lacks, and the Shell](docs/emulator.png)
+![The emulator: the calculator running matrix on the left; on the right the editor with the file list, the linter's problem list and the Shell](docs/emulator.png)
 
 The emulator runs a program in the calculator's own MicroPython 1.9.4.
 
