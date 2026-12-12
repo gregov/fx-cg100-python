@@ -11,7 +11,7 @@ play-tests them all.
 | Folder | What it is | Status |
 |---|---|---|
 | [metrodash](../../storage/metrodash/) | Metro Dash: 3-lane endless runner | Runs on the calculator (needs about 61 KB of heap, see [../heap.md](../heap.md)). |
-| [matrix](../../storage/matrix/) | Text adventure played with `input()` ([notes](matrix.md)) | Not working: `minigames.py` calls `random.shuffle`, which MicroPython 1.9.4 lacks (the editor's linter flags it). Needs more than 64 KB of heap. |
+| [matrix](../../storage/matrix/) | Matrix: a 1999 hacker adventure with graphics, built on `gfw` like hustle: a list of things to do with a description panel, a map, cards, a cipher decoder and a numpad. Ten files; start `matrix.py` ([notes](matrix.md)). | Not yet run on a calculator (needs about 53 KB of heap, see [matrix.md](matrix.md#memory)). Speed, key repeat and the BACK key are unknown there, as for hustle. |
 | [hustle](../../storage/hustle/) | Street Hustle with graphics: a buy-low/sell-high trading game built on `gfw`, with an icon market list, an amount selector, a district map (fares, police risk) and event cards. Ten files; start `hustle.py` ([notes](hustle.md)). | Not yet run on a calculator: speed, memory, key repeat and the BACK key are unknown there. |
 
 For a program of several files, copy all its files to the calculator and run the first one.
