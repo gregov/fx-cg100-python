@@ -64,6 +64,18 @@ See [emulator/README.md](emulator/README.md#the-editor).
 * The device is the GRAPH MATH+ (ClassWiz range). The fx-CG100 runs the
   same MicroPython 1.9.4 with a 384 × 192 `casioplot` area.
 
+## Credits and licences
+
+* The [MIT licence](LICENSE) covers this project's own code and documents.
+* [storage/matrix](storage/matrix/) is adapted from *Matrix, Text Adventure (Joshua Edition)*
+  by Oliver (DevTron), <https://github.com/oliverdevtron/Matrix>. The story, places, items and
+  puzzles come from that game; this version is in English and rebuilt for the calculator.
+  That repository states no licence, so the MIT licence here covers the changes made in this
+  project, not Oliver's original work. If you are the author and want this credited
+  differently, or removed, please open an issue.
+* The release downloads include a build of [MicroPython](https://micropython.org) (MIT licence;
+  the licence file is shipped next to the binary).
+
 ## Disclaimer
 
 This is an independent project. It is not affiliated with or endorsed by the calculator's
