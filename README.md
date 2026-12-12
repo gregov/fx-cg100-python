@@ -67,12 +67,9 @@ See [emulator/README.md](emulator/README.md#the-editor).
 ## Credits and licences
 
 * The [MIT licence](LICENSE) covers this project's own code and documents.
-* [storage/matrix](storage/matrix/) is adapted from *Matrix, Text Adventure (Joshua Edition)*
-  by Oliver (DevTron), <https://github.com/oliverdevtron/Matrix>. The story, places, items and
-  puzzles come from that game; this version is in English and rebuilt for the calculator.
-  That repository states no licence, so the MIT licence here covers the changes made in this
-  project, not Oliver's original work. If you are the author and want this credited
-  differently, or removed, please open an issue.
+* [storage/matrix](storage/matrix/) was inspired by *Matrix, Text Adventure (Joshua Edition)*
+  by Oliver (DevTron), <https://github.com/oliverdevtron/Matrix>. The code, text, design and
+  gameplay here are written from scratch.
 * The release downloads include a build of [MicroPython](https://micropython.org) (MIT licence;
   the licence file is shipped next to the binary).
 

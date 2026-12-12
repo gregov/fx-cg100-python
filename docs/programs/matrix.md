@@ -1,10 +1,8 @@
 # matrix
 
-> Adapted from *Matrix, Text Adventure (Joshua Edition)* by Oliver (DevTron),
-> <https://github.com/oliverdevtron/Matrix>. The story, places, items and puzzles come from
-> that game; this version is in English and rebuilt for the calculator. That repository states
-> no licence, so this project's MIT licence covers the changes made here, not the original
-> work. See [Credits and licences](../../README.md#credits-and-licences).
+> Inspired by *Matrix, Text Adventure (Joshua Edition)* by Oliver (DevTron),
+> <https://github.com/oliverdevtron/Matrix>. The code, text, design and gameplay here are
+> written from scratch.
 
 A 1999-inspired text adventure set around an apartment, a street with a phone
 booth, a cyber cafe, a hidden forum, and a server farm entrance, rendered on the
