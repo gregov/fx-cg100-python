@@ -12,16 +12,29 @@ calculator's other apps or its firmware.
 
 ```sh
 python3 emulator/graphmath.py                     # then choose from the Programs menu
-python3 emulator/graphmath.py storage/metrodash   # a program folder
-python3 emulator/graphmath.py path/to/script.py   # any single .py file
+.venv/bin/python emulator/graphmath.py storage/metrodash   # a program folder
+.venv/bin/python emulator/graphmath.py path/to/script.py   # any single .py file
 ```
+
+(`.venv` is the virtual environment from [Requirements](#requirements); with Pillow installed
+in your own Python you can use `python3` instead.)
 
 Or double-click **graphmath.command** in Finder (macOS) or **graphmath.bat** in Explorer (Windows).
 On Windows type `python emulator\graphmath.py ...` (or `py -3`) with backslashes in paths.
 
 ### Requirements
 
-* Python 3.10 or later with tkinter, and Pillow (`pip install pillow`).
+* Python 3.10 or later with tkinter, and Pillow. Install Pillow into a virtual environment in
+  the project root, so it does not end up in an unrelated environment:
+
+  ```sh
+  python3 -m venv .venv         # a Python that has tkinter: python3 -c "import tkinter"
+  .venv/bin/pip install pillow
+  ```
+
+  If you see `ModuleNotFoundError: No module named 'PIL'`, you ran a Python without Pillow
+  (commonly another project's virtualenv first on your PATH): use `.venv/bin/python`.
+  **graphmath.command** uses `.venv` automatically when it exists.
 * MicroPython 1.9.4, built once. On Windows `build/micropython-windows.exe` is already there if
   it came with the project; otherwise see [Windows](#windows).
 
@@ -40,6 +53,12 @@ On Windows type `python emulator\graphmath.py ...` (or `py -3`) with backslashes
   * **Native `random` functions** (`randint`, `choice`, ...), as on the calculator.
 
   To use another binary, pass `--micropython PATH` or set `GRAPHMATH_MICROPYTHON`.
+
+  **macOS Gatekeeper.** The binary you build is not signed or notarized, so launching it
+  from Finder (e.g. double-clicking graphmath.command) can show "micropython-macos Not
+  Opened". Click **Done** (not "Move to Bin"), then **System Settings > Privacy & Security >
+  Open Anyway**. Starting the emulator from Terminal avoids the prompt. Each rebuild makes a
+  new binary, so you may have to approve it again.
 
 ### Options
 

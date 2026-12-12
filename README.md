@@ -21,13 +21,21 @@ The emulator runs a program in the calculator's own MicroPython 1.9.4.
 ```sh
 # Once: build MicroPython 1.9.4 (needs git, make and a C compiler)
 sh emulator/build_micropython.sh
-pip install pillow
+
+# Once: a virtual environment for the emulator's one dependency, Pillow
+python3 -m venv .venv
+.venv/bin/pip install pillow
 
 # Run a program in the emulator
-python3 emulator/graphmath.py storage/metrodash
+.venv/bin/python emulator/graphmath.py storage/metrodash
 ```
 
-Or double-click `emulator/graphmath.command` (macOS) or `emulator\graphmath.bat` (Windows)
+Use a virtual environment rather than `pip install pillow` into whatever `python3` is first on
+your PATH: that is often another project's environment, and fails with
+`ModuleNotFoundError: No module named 'PIL'` if Pillow is missing there. The Python must have
+tkinter (python.org builds do; `python3 -c "import tkinter"` checks).
+
+Or double-click `emulator/graphmath.command` (macOS, uses `.venv` if it exists) or `emulator\graphmath.bat` (Windows)
 and pick a program from the **Programs** menu. On Windows you need Python 3.10+ and
 `pip install pillow`; see [emulator/README.md](emulator/README.md#windows).
 
