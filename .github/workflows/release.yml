@@ -1,0 +1,96 @@
+name: Release
+
+# Pushing a tag such as v1.0.0 builds MicroPython 1.9.4 for Windows, Linux and macOS,
+# play-tests the programs, and publishes a GitHub release with the downloads attached.
+# "Run workflow" (workflow_dispatch) does everything except publish, and keeps the
+# archives as a build artifact, to try the pipeline before tagging.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux-windows:
+    name: MicroPython (Linux, Windows)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Builds the native Linux binary, then the Windows .exe with mingw in Docker.
+      - run: sh emulator/build_micropython.sh --windows
+      - run: cp emulator/build/micropython-upstream/LICENSE emulator/build/MICROPYTHON-LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: micropython-linux-windows
+          path: |
+            emulator/build/micropython-linux
+            emulator/build/micropython-windows.exe
+            emulator/build/MICROPYTHON-LICENSE
+          if-no-files-found: error
+
+  build-macos:
+    name: MicroPython (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh emulator/build_micropython.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: micropython-macos
+          path: emulator/build/micropython-macos
+          if-no-files-found: error
+
+  test:
+    name: Play-test programs
+    needs: build-linux-windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: micropython-linux-windows
+          path: emulator/build
+      - run: chmod +x emulator/build/micropython-linux
+      - run: sudo apt-get update && sudo apt-get install -y python3-tk python3-pil.imagetk
+      # Fails if a program ends with an error, MemoryError, a crash or a timeout.
+      - run: python3 emulator/testgames.py --strict --calls 300 storage
+
+  release:
+    name: Package and publish
+    needs: [build-linux-windows, build-macos, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write          # create the release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: micropython-*
+          path: binaries
+          merge-multiple: true
+      - name: Version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "VERSION=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=dev-$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          fi
+      - name: Package
+        run: .github/scripts/package.sh "$VERSION" binaries dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: dist/*
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A tag with a hyphen (v1.0.0-rc1) is a pre-release.
+          case "$GITHUB_REF_NAME" in *-*) PRE=--prerelease ;; *) PRE= ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag --title "$GITHUB_REF_NAME" --generate-notes $PRE

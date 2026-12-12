@@ -1,0 +1,868 @@
+#!/usr/bin/env python3
+"""GRAPH MATH+ Python app emulator for macOS, Windows and Linux.
+
+Runs a calculator program in the real MicroPython 1.9.4 interpreter (the
+version the calculator uses) and shows its casioplot drawing screen, its
+Shell output and a clickable copy of the keypad in a Tk window.
+
+    python3 emulator/graphmath.py                        # pick from storage/
+    python3 emulator/graphmath.py storage/metrodash       # run one program
+
+The editor panel (View > Editor panel, Cmd+E) edits the programs in storage/ with a linter;
+Cmd+R runs them. It is open at start; --no-editor hides it.
+See emulator/README.md for the keys, options and how it works.
+"""
+
+import argparse
+import os
+import queue
+import re
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, ttk
+
+from PIL import Image, ImageDraw, ImageFont, ImageTk
+
+import editor
+import lint
+import procctl
+import skin
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+RUNTIME = os.path.join(HERE, "runtime")
+BOOTSTRAP = os.path.join(RUNTIME, "bootstrap.py")
+STORAGE = os.path.join(ROOT, "storage")
+# Built by emulator/build_micropython.sh (AC-safe interrupts, native random).
+WINDOWS = sys.platform == "win32"
+MACOS = sys.platform == "darwin"
+DEFAULT_MICROPYTHON = os.path.join(
+    HERE, "build", "micropython-windows.exe" if WINDOWS else
+    "micropython-macos" if MACOS else "micropython-linux")
+BUILD_SCRIPT = os.path.join(HERE, "build_micropython.sh")
+BUILD_HINT = ("sh emulator/build_micropython.sh --windows   (Docker; or run the script in an "
+              "MSYS2 MinGW 64-bit shell)" if WINDOWS else "sh " + BUILD_SCRIPT)
+
+LCD_W, LCD_H = 384, 192          # casioplot drawing area (manual p. 103)
+WHITE = (255, 255, 255)
+
+# Character cells (width, height) of casioplot's three text sizes. The
+# widths come from games that work on the calculator and centre text with
+# len(s) * 8, 12 and 18; the small and medium heights (10, 17) from games
+# that centre text vertically. The large height is scaled from medium.
+CELL = {"small": (8, 10), "medium": (12, 17), "large": (18, 25)}
+FONT_PX = {"small": 9, "medium": 15, "large": 21}   # monospace size that fills a cell
+FONT_FILES = (
+    "/System/Library/Fonts/Menlo.ttc", "/System/Library/Fonts/Monaco.ttf",        # macOS
+    "C:/Windows/Fonts/consola.ttf", "C:/Windows/Fonts/cour.ttf",                  # Windows
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",                        # Linux
+    "/usr/share/fonts/dejavu/DejaVuSansMono.ttf",
+)
+MONO = "Menlo" if MACOS else "Consolas" if WINDOWS else "DejaVu Sans Mono"   # Tk font family
+
+# Menu shortcuts use Command on macOS and Control elsewhere. MOD_MASK is that key in
+# a Tk key event's state.
+MOD, MOD_NAME, MOD_MASK = ("Command", "Cmd", 0x8) if MACOS else ("Control", "Ctrl", 0x4)
+
+# Speed menu choices, in percent of full speed.
+SPEEDS = (100, 75, 50, 25, 10, 5, 2, 1)
+THROTTLE_MS = 40    # length of one run/pause cycle when throttled
+
+AC = 65    # raises KeyboardInterrupt in the program; never sent to getkey()
+
+# Python heap. No figure is published, but games that run on the
+# calculator need up to 62 KB on a 32-bit build of MicroPython 1.9.4, so it
+# has at least that much (docs/heap.md). --heap is in those calculator KB.
+# The macOS and Windows builds are 64-bit and needs 1.5 times as much for the same program
+# (within 2 KB for every large game measured), plus about 7 KB for the
+# emulator's own casioplot and random, which the calculator has built in.
+CALC_HEAP_KB = 62
+HOST_HEAP_FACTOR = 1.5
+HOST_RUNTIME_KB = 7
+
+
+def heap_kb(spec):
+    """'62k', '62' or '1m' -> KB."""
+    spec = str(spec).strip().lower()
+    if spec.endswith("m"):
+        return int(float(spec[:-1]) * 1024)
+    return int(float(spec.rstrip("k")))
+
+
+def host_heap(calc_kb):
+    """-X heapsize for the 64-bit build that matches calc_kb on the calculator."""
+    return "%dk" % (int(calc_kb * HOST_HEAP_FACTOR + 0.999) + HOST_RUNTIME_KB)
+ON = 11    # has no getkey() code
+
+# Mac keyboard -> getkey code.
+KEYBOARD = {
+    "0": 91, "1": 81, "2": 82, "3": 83, "4": 71, "5": 72, "6": 73,
+    "7": 61, "8": 62, "9": 63, ".": 92, "+": 84, "-": 85, "*": 74, "/": 75,
+    "(": 55, ")": 56, ",": 51, "^": 44,
+}
+KEYSYMS = {
+    "Return": 95, "KP_Enter": 95, "BackSpace": 64, "Delete": 64,
+    "Up": 14, "Down": 34, "Left": 23, "Right": 25, "space": 24,
+    "Home": 12, "Prior": 16, "Next": 26, "Escape": AC,
+}
+
+BG = "#f4f4f6"      # window colour: the case sits on it like in the product photo
+BODY = BG
+
+
+def load_fonts():
+    fonts = {}
+    for size, px in FONT_PX.items():
+        font = None
+        for path in FONT_FILES:
+            try:
+                font = ImageFont.truetype(path, px)
+                break
+            except OSError:
+                continue
+        fonts[size] = font or ImageFont.load_default()
+    return fonts
+
+
+def draw_text(draw, x, y, text, colour, font, size):
+    """Draw text one character per cell, like the calculator's fixed-width fonts."""
+    cw, ch = CELL[size]
+    for i, c in enumerate(text):
+        if c != " ":
+            left, top, right, bottom = draw.textbbox((0, 0), c, font=font)
+            gx = x + i * cw + (cw - (right - left)) // 2 - left
+            draw.text((gx, y + (ch - font.size * 1.18) / 2 if hasattr(font, "size") else y),
+                      c, fill=colour, font=font)
+
+
+def entry_file(folder):
+    """The .py file to start in a program folder, or None.
+
+    <folder>/<folder>.py if it exists; otherwise the only .py file that no
+    other file in the folder imports (gravity_guy/gg.py imports gg_data.py).
+    """
+    name = os.path.basename(folder.rstrip("/"))
+    if os.path.isfile(os.path.join(folder, name + ".py")):
+        return os.path.join(folder, name + ".py")
+    pys = sorted(f for f in os.listdir(folder) if f.endswith(".py"))
+    sources = {}
+    for f in pys:
+        with open(os.path.join(folder, f), encoding="utf-8", errors="replace") as fh:
+            sources[f] = fh.read()
+    roots = [f for f in pys
+             if not any(re.search(r"^\s*(from|import)\s+%s\b" % re.escape(f[:-3]), src, re.M)
+                        for g, src in sources.items() if g != f)]
+    return os.path.join(folder, roots[0]) if len(roots) == 1 else None
+
+
+def find_program(target):
+    """Return (main .py, folder) for a program folder or a .py file."""
+    target = os.path.abspath(target)
+    if os.path.isdir(target):
+        main = entry_file(target)
+        if not main:
+            raise SystemExit("%s: cannot tell which .py file starts the program" % target)
+        return main, target
+    if os.path.isfile(target) and target.endswith(".py"):
+        return target, os.path.dirname(target)
+    raise SystemExit("not a program folder or .py file: %s" % target)
+
+
+def main_guard(main):
+    """True if the program only starts under if __name__ == "__main__"."""
+    with open(main, encoding="utf-8", errors="replace") as f:
+        return re.search(r"^if\s+__name__\s*==", f.read(), re.M) is not None
+
+
+def run_mode(main):
+    """How bootstrap.py starts a program: always "import", as the calculator
+    does (manual p. 98). There __name__ is the module name, so code under
+    if __name__ == "__main__": never runs; the emulator warns about it."""
+    return "import"
+
+
+def program_of(path):
+    """(main .py, folder) to run for a file being edited: the program its folder holds
+    (the file may be one of several modules), else the file itself."""
+    folder = os.path.dirname(path)
+    if os.path.realpath(folder) != os.path.realpath(STORAGE):
+        try:
+            main = entry_file(folder)
+        except OSError:
+            main = None
+        if main:
+            return main, folder
+    return path, folder
+
+
+def program_folders(top):
+    """Program folders under top: a folder holding .py files is a program,
+    any other folder is searched in turn."""
+    out = []
+    if not os.path.isdir(top):
+        return out
+    for name in sorted(os.listdir(top), key=str.lower):
+        folder = os.path.join(top, name)
+        if not os.path.isdir(folder) or name.startswith((".", "_")):
+            continue
+        if any(f.endswith(".py") for f in os.listdir(folder)):
+            if entry_file(folder):
+                out.append(folder)
+        else:
+            out.extend(program_folders(folder))
+    return out
+
+
+def storage_programs():
+    """{category: [program folders]} for storage/. Folders directly in storage/ are listed
+    under "" (no category); folders of program folders, if any, give a category each."""
+    groups = {}
+    for folder in program_folders(STORAGE):
+        rel = os.path.relpath(os.path.dirname(folder), STORAGE)
+        groups.setdefault("" if rel == "." else rel, []).append(folder)
+    return groups
+
+
+class Emulator:
+    def __init__(self, root, micropython, heap, scale=0, speed=100):
+        self.root = root
+        self.speed = max(1, min(100, speed))   # percent of full speed
+        self.speed_var = tk.IntVar(value=self.speed)
+        self.shell_var = tk.BooleanVar(value=False)   # Shell panel hidden until needed
+        self.editor_var = tk.BooleanVar(value=False)  # Editor panel; main() shows it unless --no-editor
+        self.shell_user_hid = False    # user closed the panel during this run
+        self.paused = False            # program process is suspended by the throttle
+        self.status_text = ""          # state shown in the status bar, before the speed
+        self.throttle_job = None
+        self.micropython = micropython
+        self.linter = lint.Linter(micropython)
+        self.heap = heap
+        if scale <= 0:      # fit the window to the screen: the case is tall and narrow
+            view_h = skin.VIEW[3] - skin.VIEW[1]
+            scale = max(0.5, min(1.25, (root.winfo_screenheight() - 130) / view_h))
+        self.scale = scale
+        self.pressed_code = None
+        self._sprites = {}
+        self.fonts = load_fonts()
+        self.proc = None
+        self.program = None            # (main, folder)
+        self.events = queue.Queue()    # lines from the program, read on a thread
+        # getkey() reports the key held down, as on the calculator. A press
+        # released before the program looked is still reported once.
+        self.held = None
+        self.tap = None
+        self.waiting_input = False
+        self.generation = 0            # ignores lines from a stopped program
+
+        self.back = Image.new("RGB", (LCD_W, LCD_H), WHITE)   # drawn into
+        self.front = self.back.copy()                          # shown
+        self.draw = ImageDraw.Draw(self.back)
+
+        root.title("GRAPH MATH+ emulator")
+        root.configure(bg=BODY)
+        self._build_menu()
+        self._build_body()
+        self._apply_panels()
+        root.bind("<KeyPress>", self._on_keyboard)
+        root.bind("<KeyRelease>", self._on_keyboard_up)
+        root.bind("<FocusIn>", lambda e: self.editor.check_external(), add="+")
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.refresh_lcd()
+        root.after(5, self._pump)
+
+    # ---- window ---------------------------------------------------------
+
+    def _build_menu(self):
+        bar = tk.Menu(self.root)
+        f = tk.Menu(bar, tearoff=0)
+        f.add_command(label="New program...", accelerator=MOD_NAME + "+N", command=self.new_program)
+        f.add_command(label="Open program...", accelerator=MOD_NAME + "+O", command=self.open_dialog)
+        f.add_command(label="Save", accelerator=MOD_NAME + "+S", command=self.save_file)
+        f.add_separator()
+        f.add_command(label="Run (the editor's program, else run again)",
+                      accelerator=MOD_NAME + "+R", command=self.run_key)
+        f.add_command(label="AC (interrupt)", accelerator="Esc", command=self.ac)
+        f.add_command(label="Force stop", accelerator=MOD_NAME + "+.", command=self.stop)
+        f.add_separator()
+        f.add_command(label="Save screenshot...", accelerator="Shift+" + MOD_NAME + "+S",
+                      command=self.save_screenshot)
+        bar.add_cascade(label="File", menu=f)
+
+        progs = tk.Menu(bar, tearoff=0, postcommand=lambda: self._fill_programs(progs))
+        self._fill_programs(progs)
+        bar.add_cascade(label="Programs", menu=progs)
+
+        speed = tk.Menu(bar, tearoff=0)
+        for pct in SPEEDS:
+            speed.add_radiobutton(label="%d%%" % pct + ("  (full speed)" if pct == 100 else ""),
+                                  variable=self.speed_var, value=pct,
+                                  command=lambda p=pct: self.set_speed(p))
+        bar.add_cascade(label="Speed", menu=speed)
+
+        view = tk.Menu(bar, tearoff=0)
+        view.add_checkbutton(label="Editor panel", accelerator=MOD_NAME + "+E",
+                             variable=self.editor_var, command=self.toggle_editor)
+        view.add_checkbutton(label="Shell panel", accelerator=MOD_NAME + "+L",
+                             variable=self.shell_var, command=self.toggle_shell)
+        bar.add_cascade(label="View", menu=view)
+        self.root.config(menu=bar)
+        self.root.bind_all("<%s-n>" % MOD, lambda e: self.new_program())
+        self.root.bind_all("<%s-o>" % MOD, lambda e: self.open_dialog())
+        self.root.bind_all("<%s-s>" % MOD, lambda e: self.save_file())
+        self.root.bind_all("<%s-S>" % MOD, lambda e: self.save_screenshot())
+        self.root.bind_all("<%s-r>" % MOD, lambda e: self.run_key())
+        self.root.bind_all("<%s-period>" % MOD, lambda e: self.stop())
+        self.root.bind_all("<%s-e>" % MOD, lambda e: self.toggle_editor(flip=True))
+        self.root.bind_all("<%s-l>" % MOD, lambda e: self.toggle_shell(flip=True))
+
+    def _fill_programs(self, progs):
+        """(Re)build the Programs menu from storage/, which the editor can change."""
+        progs.delete(0, tk.END)
+        groups = storage_programs()
+        for group, folders in groups.items():
+            menu = progs
+            if group:
+                menu = tk.Menu(progs, tearoff=0)
+                progs.add_cascade(label=group, menu=menu)
+            for folder in folders:
+                menu.add_command(label=os.path.basename(folder),
+                                 command=lambda d=folder: self.select_program(*find_program(d)))
+        if not groups:
+            progs.add_command(label="(storage/ is empty)", state=tk.DISABLED)
+
+    def _build_body(self):
+        s = self.scale
+        calc = tk.Frame(self.root, bg=BG)
+        calc.pack(side=tk.LEFT, fill=tk.Y)
+        width, height = skin.view_size(s)
+        face = tk.Canvas(calc, width=width, height=height, bg=BG, highlightthickness=0)
+        face.pack()
+        self._body = ImageTk.PhotoImage(skin.render_body(s))
+        face.create_image(0, 0, anchor="nw", image=self._body)
+        lx, ly = skin.to_view(skin.LCD[0], skin.LCD[1])
+        self.lcd_item = face.create_image(round(lx * s), round(ly * s), anchor="nw")
+        self.press_item = face.create_image(0, 0, anchor="nw", state="hidden")
+        face.bind("<ButtonPress-1>", self._mouse_down)
+        face.bind("<ButtonRelease-1>", lambda e: self.release())
+        self.top = face
+        self.calc_width = width
+
+        # The right-hand column holds the editor above the Shell; _apply_panels() shows
+        # whichever are switched on and shares the height between them.
+        self.right = tk.Frame(self.root, bg=BODY)
+        self.right.columnconfigure(0, weight=1)
+        self.editor = editor.Editor(self.right, STORAGE, self.linter, on_run=self.run_editor,
+                                    bg=BODY, mono=MONO, mod=MOD)
+        shell = self.shell = tk.Frame(self.right, bg=BODY)
+        tk.Label(shell, text="Shell", bg=BODY, fg="#555555", anchor="w",
+                 font=("Helvetica", 12, "bold")).pack(fill=tk.X, pady=(0, 4))
+        self.console = tk.Text(shell, height=7, width=46, bg="#ffffff", fg="#111111",
+                               font=(MONO, 11), state=tk.DISABLED, wrap=tk.CHAR,
+                               relief=tk.FLAT, highlightthickness=1,
+                               highlightbackground="#c8cbd2")
+        self.console.pack(fill=tk.BOTH, expand=True)
+        row = tk.Frame(shell, bg=BODY)
+        row.pack(fill=tk.X, pady=(6, 0))
+        self.prompt = tk.Label(row, text="input()", bg=BODY, fg="#888888", font=(MONO, 11))
+        self.prompt.pack(side=tk.LEFT)
+        # A ttk entry: macOS dark mode paints a plain tk.Entry black whatever its bg. The editor
+        # (built just before) has switched ttk to the clam theme, whose colours can be set.
+        style = ttk.Style(self.root)
+        style.configure("Shell.TEntry", fieldbackground="#ffffff", foreground="#111111",
+                        bordercolor="#c8cbd2", lightcolor="#c8cbd2", darkcolor="#c8cbd2",
+                        insertcolor="#111111", padding=3)
+        style.map("Shell.TEntry", fieldbackground=[("disabled", "#f4f4f6")],
+                  foreground=[("disabled", "#888888")], bordercolor=[("focus", "#1f4fb4")])
+        self.entry = ttk.Entry(row, font=(MONO, 12), style="Shell.TEntry", state=tk.DISABLED)
+        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 0))
+        self.entry.bind("<Return>", self._submit_input)
+
+    def toggle_shell(self, flip=False):
+        """View > Shell panel. The user's choice sticks for the rest of the
+        run: output no longer reopens a panel they closed (input() still does)."""
+        if flip:
+            self.shell_var.set(not self.shell_var.get())
+        self.shell_user_hid = not self.shell_var.get()
+        self._apply_shell()
+
+    def show_shell(self, force=False):
+        """Open the panel for new output, an input() prompt or an error."""
+        if self.shell_var.get() or (self.shell_user_hid and not force):
+            return
+        self.shell_var.set(True)
+        self.shell_user_hid = False
+        self._apply_shell()
+
+    def toggle_editor(self, flip=False):
+        """View > Editor panel. Hiding it keeps the open file, but asks about unsaved changes."""
+        if flip:
+            self.editor_var.set(not self.editor_var.get())
+        if not self.editor_var.get() and not self.editor.can_close():
+            self.editor_var.set(True)
+            return
+        self._apply_panels()
+        if self.editor_var.get():
+            self.editor.refresh_tree()
+
+    def _apply_panels(self):
+        show_editor, show_shell = self.editor_var.get(), self.shell_var.get()
+        self.editor.grid_remove()
+        self.shell.grid_remove()
+        if show_editor:
+            self.editor.grid(row=0, column=0, sticky="nsew", pady=(0, 8 if show_shell else 0))
+        if show_shell:
+            self.shell.grid(row=1, column=0, sticky="nsew")
+        self.right.rowconfigure(0, weight=3 if show_editor else 0)
+        self.right.rowconfigure(1, weight=1 if show_shell else 0)
+        if show_editor or show_shell:
+            self.right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 12), pady=12)
+        else:
+            self.right.pack_forget()
+        self.root.minsize(self.calc_width + (740 if show_editor else 420 if show_shell else 0), 600)
+        self.root.geometry("")         # refit the window to its contents
+
+    def _apply_shell(self):
+        self._apply_panels()
+
+    def _mouse_down(self, event):
+        self.top.focus_set()           # the Mac keyboard now plays the calculator, not the editor
+        x, y = skin.from_view(event.x, event.y, self.scale)
+        code = skin.key_at(x, y)
+        if code is not None:
+            self.press(code)
+
+    def _show_pressed(self, code):
+        """Draw key `code` pushed in, on top of the body."""
+        if code not in self._sprites:
+            img, (ox, oy) = skin.key_sprite(code, self.scale)
+            self._sprites[code] = (ImageTk.PhotoImage(img), ox, oy)
+        photo, ox, oy = self._sprites[code]
+        px, py = skin.to_view(ox, oy)
+        self.top.coords(self.press_item, round(px * self.scale), round(py * self.scale))
+        self.top.itemconfigure(self.press_item, image=photo, state="normal")
+
+    def _hide_pressed(self):
+        self.top.itemconfigure(self.press_item, state="hidden")
+
+    # ---- keys and input ------------------------------------------------
+
+    def _in_editor(self, widget):
+        """True for the editor panel and everything in it: typing there is not calculator input."""
+        name, panel = str(widget), str(self.editor)
+        return name == panel or name.startswith(panel + ".")
+
+    def _on_keyboard(self, event):
+        if event.widget is self.entry or self._in_editor(event.widget):
+            return None
+        if event.state & MOD_MASK:      # Command/Ctrl held: leave it to the menu shortcuts
+            return None
+        code = KEYSYMS.get(event.keysym)
+        if code is None and event.char:
+            code = KEYBOARD.get(event.char)
+        if code is not None:
+            if code != self.held:      # ignore the keyboard's auto-repeat
+                self.press(code)
+            return "break"
+        return None
+
+    def _on_keyboard_up(self, event):
+        if event.widget is not self.entry and not self._in_editor(event.widget):
+            self.release()
+
+    def press(self, code):
+        if code in skin.KEY_BY_CODE:
+            self._show_pressed(code)
+        if code == AC:
+            self.ac()
+        elif code != ON:
+            self.held = self.tap = code
+
+    def release(self):
+        self.held = None
+        self._hide_pressed()
+
+    def next_key(self):
+        """What getkey() returns now: the held key, else an unseen press, else 0
+        (sent as 0, returned to the program as None)."""
+        if self.held is not None:
+            self.tap = None
+            return self.held
+        key, self.tap = self.tap, None
+        return key or 0
+
+    def _submit_input(self, _event=None):
+        if not self.waiting_input or not self.proc:
+            return "break"
+        text = self.entry.get()
+        self.entry.delete(0, tk.END)
+        self.write_console(text + "\n")
+        self.waiting_input = False
+        self.entry.configure(state=tk.DISABLED)
+        self.prompt.configure(fg="#888888")
+        self.reply(text)
+        self.root.focus_set()
+        return "break"
+
+    # ---- program process ------------------------------------------------
+
+    def open_dialog(self):
+        path = filedialog.askopenfilename(
+            initialdir=STORAGE if os.path.isdir(STORAGE) else ROOT,
+            filetypes=[("Python", "*.py")])
+        if path:
+            self.select_program(*find_program(path))
+
+    def select_program(self, main, folder):
+        """Run a program picked from the Programs menu or a dialog. If the editor is
+        showing, it switches to the program's file too, so what runs is what is shown."""
+        if self.editor_var.get() and not self.editor.open_file(main):
+            return          # cancelled at the editor's "unsaved changes" question
+        self.run(main, folder)
+
+    def restart(self):
+        if self.program:
+            self.run(*self.program)
+
+    def run_key(self):
+        """Cmd+R: run the program of the file in the editor, else the last program again."""
+        if self.editor_var.get() and self.editor.python:
+            self.run_editor()
+        else:
+            self.restart()
+
+    def run_editor(self):
+        """Save the editor's file and run its program."""
+        if not self.editor.python or not self.editor.save():
+            return
+        self.run(*program_of(self.editor.path))
+        self.top.focus_set()           # so the keyboard plays the program
+
+    def save_file(self):
+        if self.editor_var.get():
+            self.editor.save()
+
+    def new_program(self):
+        if not self.editor_var.get():
+            self.editor_var.set(True)
+            self._apply_panels()
+        self.editor.new_program()
+
+    def show_error_in_editor(self):
+        """After a run failed: open the file and line the traceback ends in, if it is in storage/."""
+        if not self.editor_var.get():
+            return
+        text = self.console.get("1.0", tk.END)
+        storage = os.path.realpath(STORAGE)
+        lines = [x for x in text.splitlines() if x.strip()]
+        for path, line in reversed(re.findall(r'File "([^"]+)", line (\d+)', text)):
+            real = os.path.realpath(path)
+            if real.startswith(storage + os.sep) and os.path.isfile(real):
+                self.editor.show_runtime_error(real, int(line), lines[-1] if lines else "")
+                return
+
+    def run(self, main, folder):
+        self.stop(quiet=True)
+        self.editor.clear_runtime_error()
+        self.program = (main, folder)
+        self.generation += 1
+        self.paused = False
+        self.held = self.tap = None
+        self.back.paste(WHITE, (0, 0, LCD_W, LCD_H))
+        self.front = self.back.copy()
+        self.refresh_lcd()
+        self.clear_console()
+        self.shell_user_hid = False
+        try:
+            name = os.path.relpath(main, ROOT)
+        except ValueError:           # a program on another drive (Windows)
+            name = main
+        self.root.title("GRAPH MATH+ emulator - %s" % name)
+        self.set_status("running %s" % os.path.basename(main))
+        cmd = [self.micropython, "-X", "heapsize=%s" % self.heap,
+               BOOTSTRAP, RUNTIME, main, folder, run_mode(main)]
+        try:
+            self.proc = procctl.popen(cmd, cwd=folder)
+        except OSError as exc:
+            self.proc = None
+            self.write_console("Cannot start MicroPython: %s\n" % exc)
+            self.set_status("not running")
+            return
+        if main_guard(main):
+            self.write_console(
+                "Note: this program starts under if __name__ == \"__main__\":. The calculator\n"
+                "imports scripts, so __name__ is \"%s\" and that code does not run, here or\n"
+                "on the calculator. Call main() at the end of the file instead.\n\n"
+                % os.path.basename(main)[:-3])
+        gen = self.generation
+        threading.Thread(target=self._reader, args=(self.proc, gen), daemon=True).start()
+        self._throttle_restart()
+
+    def _reader(self, proc, gen):
+        for line in proc.stdout:
+            self.events.put((gen, line))
+        proc.wait()
+        self.events.put((gen, None))
+
+    def ac(self):
+        """AC: on the calculator it raises KeyboardInterrupt in the script,
+        which stops it unless the script catches it (some games use AC as a
+        button that way)."""
+        if self.proc and self.proc.poll() is None:
+            procctl.interrupt(self.proc)
+            if self.paused:            # a stopped process only sees the signal once resumed
+                self._resume()
+
+    # ---- speed throttle ------------------------------------------------
+
+    def set_speed(self, percent):
+        """Run the program at percent of full speed. The MicroPython process is
+        paused and resumed in a THROTTLE_MS cycle, so it
+        runs for percent of each cycle. That slows everything, including loops
+        that never call show_screen() or getkey()."""
+        self.speed = max(1, min(100, int(percent)))
+        self.speed_var.set(self.speed)
+        self._show_status()
+        self._throttle_restart()
+
+    def _suspend(self):
+        self._control(procctl.suspend)
+
+    def _resume(self):
+        self._control(procctl.resume)
+
+    def _control(self, action):
+        proc = self.proc
+        if proc and proc.poll() is None:
+            try:
+                action(proc)
+            except OSError:
+                pass
+
+    def _throttle_restart(self):
+        if self.throttle_job:
+            self.root.after_cancel(self.throttle_job)
+            self.throttle_job = None
+        if self.paused:
+            self._resume()
+            self.paused = False
+        if self.speed < 100 and self.proc:
+            self._throttle_tick()
+
+    def _throttle_tick(self):
+        self.throttle_job = None
+        if not self.proc or self.proc.poll() is not None:
+            self.paused = False
+            return
+        run_ms = max(1, round(THROTTLE_MS * self.speed / 100))
+        if self.paused:
+            self._resume()
+            self.paused = False
+            delay = run_ms
+        else:
+            self._suspend()
+            self.paused = True
+            delay = max(1, THROTTLE_MS - run_ms)
+        self.throttle_job = self.root.after(delay, self._throttle_tick)
+
+    def stop(self, quiet=False):
+        proc, self.proc = self.proc, None
+        self.paused = False
+        self._end_input()
+        if proc and proc.poll() is None:
+            proc.kill()
+            if not quiet:
+                self.write_console("\n[Stopped]\n")
+                self.set_status("stopped")
+                self.show()
+
+    def reply(self, text):
+        proc = self.proc
+        if proc and proc.poll() is None:
+            try:
+                proc.stdin.write(text + "\n")
+                proc.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+
+    def _end_input(self):
+        self.waiting_input = False
+        self.entry.configure(state=tk.DISABLED)
+        self.prompt.configure(fg="#888888")
+
+    # ---- protocol ------------------------------------------------------
+
+    def _pump(self):
+        dirty = False
+        for _ in range(4000):
+            try:
+                gen, line = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if gen != self.generation:
+                continue
+            if line is None:
+                self._finished()
+                continue
+            if line.startswith("\x01"):
+                dirty |= self._command(line[1:].rstrip("\n"))
+            else:
+                self.write_console(line)
+        if dirty:
+            self.refresh_lcd()
+        self.root.after(2 if not self.events.empty() else 5, self._pump)
+
+    def _command(self, cmd):
+        op = cmd[:1]
+        if op == "P":
+            _, x, y, r, g, b = cmd.split(" ")
+            self.back.putpixel((int(x), int(y)), (int(r), int(g), int(b)))
+        elif op == "T":
+            _, x, y, size, r, g, b, text = cmd.split(" ", 7)
+            draw_text(self.draw, int(x), int(y), text, (int(r), int(g), int(b)),
+                      self.fonts[size], size)
+        elif op == "C":
+            self.back.paste(WHITE, (0, 0, LCD_W, LCD_H))
+        elif op == "S":
+            self.front = self.back.copy()
+            return True
+        elif op == "G":
+            _, x, y = cmd.split(" ")
+            self.reply("%d %d %d" % self.back.getpixel((int(x), int(y))))
+        elif op == "K":
+            self.reply(str(self.next_key()))
+        elif op == "I":
+            self.write_console(cmd[1:])
+            self.show_shell(force=True)
+            self.waiting_input = True
+            self.prompt.configure(fg="#1f4fb4")
+            self.entry.configure(state=tk.NORMAL)
+            self.entry.focus_set()
+        elif op == "E":
+            self.set_status("finished")
+        elif op == "X":
+            self.set_status("stopped with an error")
+            self.show_error_in_editor()
+            if "MemoryError" in self.console.get("end-8l", "end"):
+                kb = getattr(self, "calc_heap_kb", None)
+                if kb == CALC_HEAP_KB:
+                    self.write_console(
+                        "\n[The emulator gives programs %d KB of heap: the least the calculator\n"
+                        " is known to have (docs/heap.md). It may have more. Run with\n"
+                        " --heap 96k to see whether this program fits in a larger heap.]\n" % kb)
+        elif op == "A":
+            self.set_status("stopped with AC")
+        return False
+
+    def _finished(self):
+        # The calculator also updates the drawing screen when a script ends.
+        self.show()
+        self._end_input()
+        if self.proc and self.proc.returncode not in (0, None):
+            self.write_console("\n[MicroPython exited with code %d]\n" % self.proc.returncode)
+            self.set_status("crashed")
+        elif self.status_text.startswith("running"):
+            self.set_status("finished")
+        self.proc = None
+
+    def show(self):
+        self.front = self.back.copy()
+        self.refresh_lcd()
+
+    # ---- output ----------------------------------------------------------
+
+    def refresh_lcd(self):
+        img = skin.render_lcd(self.front, self.scale, self.status_text, self.speed)
+        self._photo = ImageTk.PhotoImage(img)
+        self.top.itemconfigure(self.lcd_item, image=self._photo)
+
+    def set_status(self, text):
+        self.status_text = text
+        self.refresh_lcd()
+
+    def _show_status(self):
+        self.refresh_lcd()
+
+    def write_console(self, text):
+        if text.strip():
+            self.show_shell()
+        self.console.configure(state=tk.NORMAL)
+        self.console.insert(tk.END, text)
+        # The calculator's Shell keeps the last 200 lines.
+        lines = int(self.console.index("end-1c").split(".")[0])
+        if lines > 200:
+            self.console.delete("1.0", "%d.0" % (lines - 199))
+        self.console.see(tk.END)
+        self.console.configure(state=tk.DISABLED)
+
+    def clear_console(self):
+        self.console.configure(state=tk.NORMAL)
+        self.console.delete("1.0", tk.END)
+        self.console.configure(state=tk.DISABLED)
+
+    def save_screenshot(self):
+        path = filedialog.asksaveasfilename(defaultextension=".png",
+                                            filetypes=[("PNG", "*.png")])
+        if path:
+            self.front.save(path)
+
+    def quit(self):
+        if not self.editor.can_close():
+            return
+        self.stop(quiet=True)
+        self.root.destroy()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="GRAPH MATH+ Python app emulator")
+    p.add_argument("program", nargs="?",
+                   help="program folder (e.g. storage/metrodash) or .py file")
+    p.add_argument("--micropython", default=os.environ.get("GRAPHMATH_MICROPYTHON",
+                                                           DEFAULT_MICROPYTHON),
+                   help="MicroPython 1.9.4 binary (default: %(default)s)")
+    p.add_argument("--heap", default="%dk" % CALC_HEAP_KB,
+                   help="calculator heap to emulate (default: %(default)s, the least the "
+                        "calculator is known to have; see docs/heap.md)")
+    p.add_argument("--host-heap", metavar="SIZE",
+                   help="pass this -X heapsize to MicroPython as is, instead of converting --heap")
+    p.add_argument("--scale", type=float, default=0,
+                   help="size of the calculator: 1.0 is the size of the product photo, 870 px "
+                        "tall (default: fit the screen height)")
+    p.add_argument("--speed", type=int, default=100, metavar="PERCENT",
+                   help="run the program at this percent of full speed, 1-100 "
+                        "(default: 100). Also in the Speed menu.")
+    p.add_argument("--no-editor", action="store_true",
+                   help="start with the editor panel hidden (View > Editor panel shows it)")
+    args = p.parse_args(argv)
+
+    if not os.access(args.micropython, os.X_OK):
+        sys.exit("MicroPython not found at %s\nBuild it with: %s"
+                 % (args.micropython, BUILD_HINT))
+    program = find_program(args.program) if args.program else None
+
+    if WINDOWS:     # draw at the real pixel size instead of letting Windows stretch the window
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):
+            pass
+    root = tk.Tk()
+    calc_kb = heap_kb(args.heap)
+    emu = Emulator(root, args.micropython, args.host_heap or host_heap(calc_kb),
+                   args.scale, args.speed)
+    emu.calc_heap_kb = None if args.host_heap else calc_kb
+    if not args.no_editor:          # the editor is open by default
+        emu.editor_var.set(True)
+        emu._apply_panels()
+    if program:
+        if emu.editor_var.get():
+            emu.editor.open_file(program[0])
+        emu.run(*program)
+    else:
+        emu.write_console("Choose a program from the Programs menu, or File > Open.\n")
+        emu.set_status("no program")
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
