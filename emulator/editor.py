@@ -79,7 +79,17 @@ class _Text(tk.Text):
         self.tk.createcommand(self._w, self._proxy)
 
     def _proxy(self, *args):
-        result = self.tk.call((self._orig,) + args)
+        try:
+            result = self.tk.call((self._orig,) + args)
+        except tk.TclError:
+            # `edit undo`/`edit redo` on an empty stack raises here. Tk's own
+            # <<Undo>> binding wraps it in a Tcl `catch`, but across this Python
+            # proxy command the error escapes that catch and crashes the app
+            # (a second Ctrl+Z, with nothing left to undo, quit it). Swallow only
+            # that case, as the binding meant to; let every other error through.
+            if args[:2] in (("edit", "undo"), ("edit", "redo")):
+                return ""
+            raise
         what = args[0] if args else ""
         if what in ("insert", "delete", "replace"):
             self.event_generate("<<Change>>", when="tail")
