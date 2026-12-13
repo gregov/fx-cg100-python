@@ -64,7 +64,7 @@ On Windows type `python emulator\graphmath.py ...` (or `py -3`) with backslashes
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--heap SIZE` | `62k` | Calculator heap to emulate. 62 KB is the least the calculator is known to have ([../docs/heap.md](../docs/heap.md)). The macOS build is 64-bit, so the emulator gives it 1.5 × SIZE + 7 KB to match. |
+| `--heap SIZE` | `62k` | Calculator heap to emulate. 62 KB is the least the calculator is known to have ([../docs/heap.md](../docs/heap.md)). The macOS build is 64-bit, so the emulator gives it 1.5 × SIZE plus room for the firmware modules the program loads (`casioplot` and `random` always; `turtle` and `matplotlib.pyplot` only when imported), so the program keeps the full 1.5 × SIZE whichever it uses. |
 | `--host-heap SIZE` | – | Pass this `-X heapsize` to MicroPython unchanged instead. |
 | `--scale N` | fit screen | Size of the calculator. 1.0 is the size of the product photo (870 px tall); the default fits the screen height. Also in **View > Calculator size** (50–200 %, or Fit to screen) and with Cmd/Ctrl + `+` / `-`, which resize the window while it runs (sizes too big for your display are greyed out, and `--scale` is capped the same way). The **Editor**, **Shell** and **Screen** buttons under the calculator show or hide those panels. The Screen panel (also View > Screen panel) is the 384 × 192 drawing alone, magnified by a whole number, 2×–6× (View > Screen panel zoom), so each calculator pixel is a sharp square; the calculator shrinks to make room when needed. The look is drawn by [skin.py](skin.py) from that photo. |
 | `--speed PERCENT` | `100` | Run programs at this percent of full speed (1-100). Also the **Speed** menu, which can change it while a program runs. It pauses and resumes the MicroPython process in a 40 ms cycle, so it slows tight loops too. Timing in the program (`time.sleep`) is unaffected by the pauses, but everything else slows down. |
@@ -98,6 +98,7 @@ been tried on Windows itself.
 |---|---|
 | Run a program | **Programs** menu (lists the program folders in `storage/`), or **File > Open** (Cmd+O; Ctrl+O on Windows and Linux) |
 | Run it again | Cmd+R (Ctrl+R). With the editor showing a Python file, it saves that file and runs its program instead (see [The editor](#the-editor)) |
+| Debug a program | **Debug** button or Cmd+D (Ctrl+D): run the editor's program with breakpoints and single-stepping (see [The debugger](#the-debugger)) |
 | Press AC | Esc, or click **AC**. Raises `KeyboardInterrupt` in the program, which stops it unless the program catches it (see below) |
 | Force stop | Cmd+. (Ctrl+.) |
 | Press a calculator key | Click it, or use the computer keys below |
@@ -188,6 +189,7 @@ It reads and writes only inside `storage/`.
 | Open a file | Double-click it in the list. **Programs** and **File > Open** also open the program in the editor while it is showing |
 | Save | Cmd+S. Keeps the file's own newlines (CR+LF in files saved by the calculator) |
 | Run | **Run** button or Cmd+R: saves the file, then runs the program its folder holds (the entry file, if you are editing one of its modules). The Mac keyboard then plays the program; click in the editor to type again |
+| Debug | **Debug** button or Cmd+D: run the program with breakpoints (click the left edge of the line-number column) and single-stepping (see [The debugger](#the-debugger)) |
 | New program | **File > New program** (Cmd+N) makes `storage/<name>/<name>.py` from a small casioplot starter. Names must be Python identifiers, because the calculator imports the file |
 | New file, folder, rename, delete | **New file** button, or right-click in the list. Delete moves to the Trash (macOS) or `storage/.trash/` |
 | Find | Cmd+F in the text; Return / Shift+Return step through matches |
@@ -212,6 +214,35 @@ The linter reads the module contents from the MicroPython binary, so it agrees w
 emulator runs. Without the binary it falls back to the computer's own parser and a built-in list.
 It cannot know what a variable holds, so it does not check types beyond the cases above.
 
+### The debugger
+
+**Debug** (the button next to Run, **File > Debug**, Cmd+D) runs the editor's program under a
+source-level debugger: breakpoints, single-stepping, and a view of the variables in scope.
+
+| Action | How |
+|---|---|
+| Set a breakpoint | Click the left edge of the line-number column; a red dot marks the line. Click again to clear it. A breakpoint on a blank or comment line snaps to the next real statement |
+| Start | **Debug**. With breakpoints it runs to the first one; with none it stops at the first line |
+| When stopped | A green arrow and a green line mark where it stopped; the **Variables** panel lists the names in scope and their values |
+| Continue / Step / Over / Out | The buttons that appear while stopped: run on, step into the next line, step over a call, or run to the end of the current function |
+| Inspect a value | Type an expression in the **eval** box and press Return; it is evaluated in the stopped frame |
+| Stop | **Stop**, Cmd+. , or AC |
+
+**How it works.** MicroPython 1.9.4 has no `sys.settrace`, `locals()` returns the module
+globals inside a function, and exceptions carry no frame, so a debugger cannot run inside the
+interpreter. Instead the host rewrites the program's source ([debugsource.py](debugsource.py))
+before running it: a hook is inserted before every statement, and each local assignment is
+mirrored into a per-function dict (the only way to see a function's variables). The rewritten
+copy runs in MicroPython under the same name ([bootstrap.py](runtime/bootstrap.py) mode `debug`),
+and the hook ([runtime/_dbg.py](runtime/_dbg.py)) parks the program at breakpoints and steps,
+talking to the window over the same stdin/stdout as `casioplot` (the `D`/`L`/`V` lines above).
+
+Two things to know. The debugger is **emulator-only** — the calculator's Python app is closed and
+cannot host it. And a debug run is **not memory-faithful**: the instrumentation inflates the line
+count and heap, so it runs with a large heap and is for finding logic bugs, not for checking that a
+program fits the calculator's memory (use an ordinary run and [testgames.py](#testing-programs-and-measuring-the-heap)
+for that). Only the entry file is instrumented; breakpoints in imported modules are not hit.
+
 ## How it works
 
 ```
@@ -227,9 +258,11 @@ graphmath.py (Tk window, Python 3)
 | `graphmath.py` | The window: screen, keypad, Shell, menus. Draws into a Pillow image. |
 | `editor.py` | The editor panel: file list, text editor with colours and line numbers, Run / Save / New. Tk only. |
 | `lint.py` | The linter the editor uses. No Tk, so it can be called on its own: `lint.Linter(binary).lint(source, path)`. |
+| `debugsource.py` | The debugger's source instrumenter (host side); see [The debugger](#the-debugger). No Tk: `debugsource.instrument(source, path)`. |
 | `runtime/syntaxcheck.py` | Runs in MicroPython: compiles the source on stdin and prints the error and its line. |
-| `runtime/bootstrap.py` | Runs in MicroPython. Sets the import path, replaces `input()`, compiles and runs the program, reports errors. |
+| `runtime/bootstrap.py` | Runs in MicroPython. Sets the import path, replaces `input()`, compiles and runs the program, reports errors. Mode `debug` imports the instrumented copy with the debugger hook active. |
 | `runtime/casioplot.py` | MicroPython-side `casioplot`: checks arguments and sends each call to the window. |
+| `runtime/_dbg.py` | MicroPython-side debugger hook: stops at breakpoints and steps, reports the line and the frame's variables, evaluates expressions. See [The debugger](#the-debugger). |
 | `runtime/random.py` | The calculator's `random` module: `urandom`, plus Python versions of any functions the build lacks (`_random_extra.py`). |
 | `build_micropython.sh` | Builds the MicroPython binaries into `build/`. |
 | `testgames.py` | Plays programs without a window and measures their heap; see below. |
@@ -246,6 +279,13 @@ Protocol lines from the program (after `\x01`):
 | `I prompt` | input | the typed line |
 | `E` / `X` / `A` | program ended / ended with an error / stopped by AC | – |
 | `M bytes` | heap the runtime's own modules hold, before the program starts | – |
+| `D line depth` | debugger: stopped at a line (then an `L` line) | a command (below) |
+| `L name⟨US⟩repr…` | debugger: the stopped frame's variables (`US` = `chr(31)`) | – |
+| `V ok repr` / `V err repr` | debugger: result of an `e expr` command | – |
+
+While stopped, the window replies with one command: `c` continue, `s` step into, `n` step
+over, `o` step out, `q` stop, `b lines…` set breakpoints, `e expr` evaluate. The first line
+the window sends in a debug run is `run` or `step` followed by the initial breakpoints.
 
 ## Testing programs and measuring the heap
 

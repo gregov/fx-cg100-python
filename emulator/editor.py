@@ -101,15 +101,22 @@ class _Text(tk.Text):
 
 
 class Editor(tk.Frame):
-    def __init__(self, master, storage, linter, on_run=None, bg="#f4f4f6", mono="Menlo", mod="Command"):
-        """`on_run()` is called by the Run button. `mono` is the monospace font family and
-        `mod` the Tk name of the shortcut key (Command on macOS, Control elsewhere)."""
+    def __init__(self, master, storage, linter, on_run=None, debug_cbs=None,
+                 bg="#f4f4f6", mono="Menlo", mod="Command"):
+        """`on_run()` is called by the Run button. `debug_cbs` is a dict of callbacks for the
+        debugger (keys: debug, continue, step, next, out, stop, eval, breakpoints), supplied by
+        graphmath.py. `mono` is the monospace font family and `mod` the Tk name of the shortcut
+        key (Command on macOS, Control elsewhere)."""
         super().__init__(master, bg=bg)
         self.bg = bg
         self.mod = mod
         self.storage = os.path.realpath(storage)
         self.linter = linter
         self.on_run = on_run
+        self.debug_cbs = debug_cbs or {}
+        self.breakpoints = {}          # realpath -> set of line numbers
+        self.stop_lines = None         # lines that carry a stop point in the current debug run
+        self.debug_at = None           # (realpath, line) the debugger is stopped at, or None
         self.path = None               # file in the buffer
         self.crlf = False              # the file uses CR+LF newlines: keep them on save
         self.mtime = None              # its modification time when read or written
@@ -139,9 +146,21 @@ class Editor(tk.Frame):
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         self.run_button = ttk.Button(bar, text="Run ▶", width=7, command=self._run_clicked)
         self.run_button.pack(side=tk.LEFT)
+        self.debug_button = ttk.Button(bar, text="Debug", width=7, command=self._debug_clicked)
+        self.debug_button.pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(bar, text="Save", width=6, command=self.save).pack(side=tk.LEFT, padx=(4, 0))
         ttk.Button(bar, text="New program", command=self.new_program).pack(side=tk.LEFT, padx=(12, 0))
         ttk.Button(bar, text="New file", command=self.new_file).pack(side=tk.LEFT, padx=(4, 0))
+
+        # Debugger controls: hidden until a debug run stops at a line.
+        self.debug_ctrls = tk.Frame(bar, bg=self.bg)
+        self._dbg_buttons = {}
+        for key, label in (("continue", "Continue ▶▶"), ("step", "Step ↳"), ("next", "Over ↷"),
+                           ("out", "Out ↰"), ("stop", "Stop ■")):
+            b = ttk.Button(self.debug_ctrls, text=label, width=10,
+                           command=lambda k=key: self._debug_cmd(k))
+            b.pack(side=tk.LEFT, padx=(0, 3))
+            self._dbg_buttons[key] = b
         self.title_label = tk.Label(bar, bg=self.bg, fg="#333333", anchor="e", font=("Helvetica", 11, "bold"))
         self.title_label.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(8, 0))
 
@@ -258,12 +277,39 @@ class Editor(tk.Frame):
         self.status = tk.Label(right, bg=self.bg, fg="#555555", anchor="w", font=("Helvetica", 11))
         self.status.grid(row=4, column=0, sticky="ew", pady=(3, 0))
 
+        # Variables panel: shown only while a debug run is stopped at a line.
+        self.debug_panel = tk.Frame(right, bg=self.bg)
+        self.debug_panel.columnconfigure(0, weight=1)
+        self.vars = ttk.Treeview(self.debug_panel, columns=("name", "value"), show="headings",
+                                 height=5, selectmode="browse", style="Problems.Treeview")
+        self.vars.heading("name", text="Variable")
+        self.vars.heading("value", text="Value")
+        self.vars.column("name", width=120, minwidth=60, stretch=False, anchor="w")
+        self.vars.column("value", width=360, minwidth=100)
+        vscroll = ttk.Scrollbar(self.debug_panel, orient=tk.VERTICAL, command=self.vars.yview)
+        self.vars.configure(yscrollcommand=vscroll.set)
+        self.vars.grid(row=0, column=0, sticky="ew")
+        vscroll.grid(row=0, column=1, sticky="ns")
+        evalrow = tk.Frame(self.debug_panel, bg=self.bg)
+        evalrow.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        tk.Label(evalrow, text="eval:", bg=self.bg, fg="#555555", font=("Helvetica", 11)).pack(side=tk.LEFT)
+        self.eval_var = tk.StringVar()
+        self.eval_entry = ttk.Entry(evalrow, textvariable=self.eval_var, font=self.small)
+        self.eval_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 4))
+        self.eval_entry.bind("<Return>", lambda e: self._eval_submit())
+        self.eval_result = tk.Label(self.debug_panel, bg=self.bg, fg="#333333", anchor="w",
+                                    justify=tk.LEFT, font=self.small, wraplength=520)
+        self.eval_result.grid(row=2, column=0, columnspan=2, sticky="ew")
+        self.debug_panel.grid(row=5, column=0, sticky="ew", pady=(4, 0))
+        self.debug_panel.grid_remove()
+
         # tags, lowest priority first
         t = self.text
         t.tag_configure("curline", background=CURLINE_BG)
         for name, colour in SYNTAX_COLOURS.items():
             t.tag_configure(name, foreground=colour)
         t.tag_configure("runerr", background="#ffe3e3")
+        t.tag_configure("debugline", background="#d6f0cf")
         for sev, colour in SEVERITY_COLOUR.items():
             t.tag_configure("lint_" + sev, underline=True, underlinefg=colour)
         t.tag_configure("find", background="#fff1a8")
@@ -303,6 +349,7 @@ class Editor(tk.Frame):
         else:
             self.title_label.configure(text="No file open")
         self.run_button.state(["!disabled"] if self.python else ["disabled"])
+        self.debug_button.state(["!disabled"] if self.python else ["disabled"])
         if self.path:                  # no file: the text area shows a hint and takes no typing
             self.hint.place_forget()
             self.text.configure(state=tk.NORMAL)
@@ -926,6 +973,99 @@ class Editor(tk.Frame):
             if self.path:
                 self._show_problems()
 
+    # ---- debugger ------------------------------------------------------------
+
+    def _debug_clicked(self):
+        if self.debug_cbs.get("debug"):
+            self.debug_cbs["debug"]()
+
+    def _debug_cmd(self, key):
+        if self.debug_cbs.get(key):
+            self.debug_cbs[key]()
+
+    def _eval_submit(self):
+        expr = self.eval_var.get().strip()
+        if expr and self.debug_cbs.get("eval"):
+            self.debug_cbs["eval"](expr)
+
+    def toggle_breakpoint(self, line):
+        """Add or remove a breakpoint on `line` of the open file, snapping a line with no stop
+        point to the next one that has one when the valid lines are known."""
+        if not self.path:
+            return
+        if self.stop_lines and line not in self.stop_lines:
+            later = [n for n in self.stop_lines if n >= line]
+            if not later:
+                return
+            line = min(later)
+        key = os.path.realpath(self.path)
+        bps = self.breakpoints.setdefault(key, set())
+        if line in bps:
+            bps.discard(line)
+        else:
+            bps.add(line)
+        self._draw_gutter()
+        if self.debug_cbs.get("breakpoints"):
+            self.debug_cbs["breakpoints"](key, sorted(bps))
+
+    def breakpoints_for(self, path):
+        return sorted(self.breakpoints.get(os.path.realpath(path), set()))
+
+    def set_stop_lines(self, path, lines):
+        """Record the lines that carry a stop point, so breakpoints snap to them, and drop any
+        breakpoints that fell on a line without one."""
+        self.stop_lines = set(lines)
+        key = os.path.realpath(path)
+        if key in self.breakpoints:
+            self.breakpoints[key] = {n for n in self.breakpoints[key] if n in self.stop_lines}
+        if self.path and os.path.realpath(self.path) == key:
+            self._draw_gutter()
+
+    def show_debug_line(self, path, line):
+        """Mark the line the debugger has stopped at, opening its file if need be."""
+        path = os.path.realpath(path)
+        if self.path is None or os.path.realpath(self.path) != path:
+            if not self.open_file(path):
+                return
+        self.text.tag_remove("debugline", "1.0", tk.END)
+        self.text.tag_add("debugline", "%d.0" % line, "%d.0 lineend+1c" % line)
+        self.debug_at = (path, line)
+        self.goto(line, focus=False)
+        self._draw_gutter()
+
+    def clear_debug_line(self):
+        self.debug_at = None
+        self.text.tag_remove("debugline", "1.0", tk.END)
+        self._draw_gutter()
+
+    def set_debug_locals(self, pairs):
+        self.vars.delete(*self.vars.get_children())
+        for name, value in pairs:
+            self.vars.insert("", tk.END, values=(name, value))
+
+    def show_eval_result(self, text):
+        self.eval_result.configure(text=text)
+
+    def start_debug(self):
+        """Show the debugger controls and variables panel."""
+        self.debug_ctrls.pack(side=tk.LEFT, padx=(12, 0))
+        self.debug_panel.grid()
+        self.eval_result.configure(text="")
+        self.set_debug_locals([])
+
+    def end_debug(self):
+        """Hide the debugger UI and clear its marks."""
+        self.clear_debug_line()
+        self.debug_ctrls.pack_forget()
+        self.debug_panel.grid_remove()
+
+    def set_debug_buttons(self, stopped):
+        """Enable the step buttons only while stopped at a line; Stop is always available."""
+        for key, b in self._dbg_buttons.items():
+            if key == "stop":
+                continue
+            b.state(["!disabled"] if stopped else ["disabled"])
+
     # ---- line numbers ---------------------------------------------------------
 
     def _schedule_gutter(self):
@@ -942,6 +1082,8 @@ class Editor(tk.Frame):
         for p in self._all_problems():
             if RANK[p.severity] < RANK.get(worst.get(p.line), 9):
                 worst[p.line] = p.severity
+        bps = self.breakpoints.get(os.path.realpath(self.path), set())
+        stop_line = self.debug_at[1] if self.debug_at and self.debug_at[0] == os.path.realpath(self.path) else None
         index = t.index("@0,0")
         while True:
             info = t.dlineinfo(index)
@@ -949,9 +1091,12 @@ class Editor(tk.Frame):
                 break
             line = int(index.split(".")[0])
             y = info[1] + info[3] / 2
-            sev = worst.get(line)
-            if sev:
-                c.create_oval(6, y - 4, 14, y + 4, fill=SEVERITY_COLOUR[sev], outline="")
+            if line in bps:                            # a breakpoint: a red dot in the click strip
+                c.create_oval(3, y - 4, 11, y + 4, fill="#d62f2f", outline="")
+            if worst.get(line):                        # a lint/run problem: a dot to its right
+                c.create_oval(15, y - 4, 23, y + 4, fill=SEVERITY_COLOUR[worst[line]], outline="")
+            if line == stop_line:                      # the debugger's current line: a green arrow
+                c.create_polygon(27, y - 5, 27, y + 5, 36, y, fill="#2f9e2f", outline="")
             c.create_text(48, y, text=str(line), anchor="e", font=self.small, fill=GUTTER_FG)
             nxt = t.index("%s+1line" % index)
             if nxt == index or int(nxt.split(".")[0]) == line:
@@ -959,8 +1104,11 @@ class Editor(tk.Frame):
             index = nxt
 
     def _gutter_click(self, event):
-        index = self.text.index("@0,%d" % event.y)
-        self.goto(int(index.split(".")[0]), focus=True)
+        line = int(self.text.index("@0,%d" % event.y).split(".")[0])
+        if event.x <= 14:                   # the left strip toggles a breakpoint
+            self.toggle_breakpoint(line)
+        else:
+            self.goto(line, focus=True)
 
     # ---- editing keys -----------------------------------------------------------
 

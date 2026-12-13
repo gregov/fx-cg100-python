@@ -196,6 +196,7 @@ def run_once(cmd, calls, seconds, seed, answer, shot=None, ac=False, container=N
 
 def command(args, heap_kb, main, folder, container=None):
     mode = gm.run_mode(main)
+    firmware = gm.firmware_modules(folder)   # preload only the firmware the program uses
     if args.docker32:
         mounts = []
         for p in sorted({gm.RUNTIME, folder, DOCKER32_DIR}):
@@ -203,9 +204,9 @@ def command(args, heap_kb, main, folder, container=None):
         return (["docker", "run", "--rm", "-i", "--name", container,
                  "--platform", "linux/arm/v7"] + mounts +
                 [DOCKER_IMAGE, os.path.join(DOCKER32_DIR, "micropython"),
-                 "-X", "heapsize=%dk" % heap_kb, gm.BOOTSTRAP, gm.RUNTIME, main, folder, mode])
+                 "-X", "heapsize=%dk" % heap_kb, gm.BOOTSTRAP, gm.RUNTIME, main, folder, mode, firmware])
     return [args.micropython, "-X", "heapsize=%dk" % heap_kb,
-            gm.BOOTSTRAP, gm.RUNTIME, main, folder, mode]
+            gm.BOOTSTRAP, gm.RUNTIME, main, folder, mode, firmware]
 
 
 def test(args, target):

@@ -1,11 +1,18 @@
 # Entry point run by MicroPython 1.9.4 inside the GRAPH MATH+ emulator.
 #
-# Usage: micropython -X heapsize=N bootstrap.py RUNTIME_DIR PROGRAM.py PROGRAM_DIR [MODE]
+# Usage: micropython -X heapsize=N bootstrap.py RUNTIME_DIR PROGRAM.py PROGRAM_DIR [MODE [FIRMWARE [INSTR_DIR]]]
+#
+# FIRMWARE is a comma-separated list of the optional firmware modules (turtle, matplotlib) the
+# program imports; the host (graphmath.firmware_modules) works it out. casioplot and random are
+# always loaded. See the note at the baseline imports below.
 #
 # MODE "import" (default) imports the program as a module, as the calculator
 # does ("module.py est importe dans Shell", manual p. 98). The file is read
 # as a stream, so its source text never sits in the heap. MODE "main" reads
 # and runs it with __name__ == "__main__", for programs that check that.
+# MODE "debug" imports an instrumented copy of the program (held in INSTR_DIR
+# under the program's own name, built by the host's debugsource.py) with the
+# debugger hook active; see runtime/_dbg.py.
 
 import sys
 import gc
@@ -14,9 +21,15 @@ runtime_dir = sys.argv[1]
 path = sys.argv[2]
 prog_dir = sys.argv[3]
 mode = sys.argv[4] if len(sys.argv) > 4 else "import"
+firmware = sys.argv[5] if len(sys.argv) > 5 else ""
+instr_dir = sys.argv[6] if len(sys.argv) > 6 else None
 
 sys.path.insert(0, prog_dir)
 sys.path.insert(0, runtime_dir)
+if mode == "debug" and instr_dir:
+    # The instrumented entry file shadows the real one under the same module name;
+    # siblings still come from prog_dir, the runtime modules from runtime_dir.
+    sys.path.insert(0, instr_dir)
 
 import builtins
 
@@ -33,15 +46,20 @@ def _input(prompt=""):
 
 builtins.input = _input
 
-# Built into the calculator's firmware; here they are Python modules on the
-# heap. Load them first and report what they take, so tools can subtract it.
-# turtle and matplotlib.pyplot are loaded too (not only when the program imports
-# them) so their cost is in the baseline and never charged to the program, as on
-# the device where all four are firmware.
+# Built into the calculator's firmware; here they are Python modules on the heap. Load them
+# first and report what they take (the \x01M baseline), so tools can subtract it. On the device
+# all four are firmware and cost no heap, so none should be charged to the program; here we
+# preload the ones the program imports (FIRMWARE, from the host) so their cost is in the baseline
+# and not the program. turtle and matplotlib.pyplot are not loaded for a program that does not
+# use them, because compiling those modules needs ~75 KB and would stop a simple program from
+# starting in a small heap.
 import casioplot
 import random
-import turtle
-import matplotlib.pyplot
+_firmware = firmware.split(",")
+if "turtle" in _firmware:
+    import turtle
+if "matplotlib" in _firmware:
+    import matplotlib.pyplot
 
 gc.collect()
 sys.stdout.write("\x01M %d\n" % gc.mem_alloc())
@@ -49,7 +67,7 @@ sys.stdout.write("\x01M %d\n" % gc.mem_alloc())
 name = path.replace("\\", "/").rsplit("/", 1)[-1]   # also split Windows paths
 if name.endswith(".py"):
     name = name[:-3]
-if name in ("casioplot", "random", "bootstrap"):
+if name in ("casioplot", "random", "bootstrap") and mode != "debug":
     mode = "main"
 
 try:
@@ -61,6 +79,9 @@ try:
         gc.collect()
         exec(code, {"__name__": "__main__"})
     else:
+        if mode == "debug":
+            import _dbg
+            _dbg.init()        # read the breakpoints and run mode from the window
         __import__(name)
 except SystemExit:
     pass

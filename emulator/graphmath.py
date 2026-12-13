@@ -24,6 +24,7 @@ from tkinter import filedialog, ttk
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
+import debugsource
 import editor
 import lint
 import procctl
@@ -129,14 +130,16 @@ AC = 65    # raises KeyboardInterrupt in the program; never sent to getkey()
 # Python heap. No figure is published, but games that run on the
 # calculator need up to 62 KB on a 32-bit build of MicroPython 1.9.4, so it
 # has at least that much (docs/heap.md). --heap is in those calculator KB.
-# The macOS and Windows builds are 64-bit and needs 1.5 times as much for the same program
-# (within 2 KB for every large game measured), plus about 30 KB for the
-# emulator's own casioplot, random, turtle and matplotlib.pyplot, which the
-# calculator has built into firmware (bootstrap reports the exact amount as the
-# \x01M baseline, which the measuring tools subtract).
+# The macOS and Windows builds are 64-bit and need 1.5 times as much for the same program
+# (within 2 KB for every large game measured), plus room for the emulator's own casioplot,
+# random and — when the program imports them — turtle and matplotlib.pyplot, which the calculator
+# has in firmware for free. That room is a per-program reserve (HOST_BASE_KB plus the modules
+# loaded) so the program keeps the full 1.5x heap whichever firmware it uses; bootstrap reports
+# the exact amount as the \x01M baseline, which the measuring tools subtract.
 CALC_HEAP_KB = 62
 HOST_HEAP_FACTOR = 1.5
-HOST_RUNTIME_KB = 30
+HOST_BASE_KB = 8                                       # casioplot + random + bootstrap's overhead
+FIRMWARE_RESERVE_KB = {"turtle": 9, "matplotlib": 15}  # added only when the program loads them
 
 
 def heap_kb(spec):
@@ -147,9 +150,13 @@ def heap_kb(spec):
     return int(float(spec.rstrip("k")))
 
 
-def host_heap(calc_kb):
-    """-X heapsize for the 64-bit build that matches calc_kb on the calculator."""
-    return "%dk" % (int(calc_kb * HOST_HEAP_FACTOR + 0.999) + HOST_RUNTIME_KB)
+def host_heap(calc_kb, firmware=""):
+    """-X heapsize for the 64-bit build that matches calc_kb on the calculator, with room for the
+    firmware modules this program loads (firmware: the comma-separated list from firmware_modules),
+    so the program itself keeps the full scaled calc_kb."""
+    reserve = HOST_BASE_KB + sum(FIRMWARE_RESERVE_KB[m] for m in firmware.split(",")
+                                 if m in FIRMWARE_RESERVE_KB)
+    return "%dk" % (int(calc_kb * HOST_HEAP_FACTOR + 0.999) + reserve)
 ON = 11    # has no getkey() code
 
 # Mac keyboard -> getkey code.
@@ -239,6 +246,36 @@ def run_mode(main):
     return "import"
 
 
+# casioplot and random are always loaded into the baseline; turtle and matplotlib.pyplot are
+# big to compile, so they are loaded only for a program that imports them (see firmware_modules).
+OPTIONAL_FIRMWARE = ("turtle", "matplotlib")
+_FIRMWARE_RE = re.compile(r"^\s*(?:import|from)\s+(turtle|matplotlib)\b", re.M)
+
+
+def firmware_modules(folder):
+    """The optional firmware modules (turtle, matplotlib) the program imports, so bootstrap can
+    preload just those into the baseline. On the calculator all of casioplot, random, turtle and
+    matplotlib.pyplot are firmware and cost no heap; the emulator loads them as Python modules, so
+    it preloads the ones a program uses and reports their cost as the \\x01M baseline, which the
+    measuring tools subtract. Loading turtle/matplotlib eagerly for every program would make
+    simple programs fail to start in a small heap, since compiling those modules needs ~75 KB.
+    Returns a comma-separated string, e.g. "turtle" or "turtle,matplotlib" or "".
+    """
+    used = set()
+    try:
+        paths = [os.path.join(r, n) for r, _, names in os.walk(folder)
+                 for n in names if n.endswith(".py")]
+    except OSError:
+        return ""
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                used.update(_FIRMWARE_RE.findall(f.read()))
+        except OSError:
+            continue
+    return ",".join(m for m in OPTIONAL_FIRMWARE if m in used)
+
+
 def program_of(path):
     """(main .py, folder) to run for a file being edited: the program its folder holds
     (the file may be one of several modules), else the file itself."""
@@ -282,7 +319,8 @@ def storage_programs():
 
 
 class Emulator:
-    def __init__(self, root, micropython, heap, scale=0, speed=100):
+    def __init__(self, root, micropython, calc_kb=CALC_HEAP_KB, host_heap_override=None,
+                 scale=0, speed=100):
         self.root = root
         self.speed = max(1, min(100, speed))   # percent of full speed
         self.speed_var = tk.IntVar(value=self.speed)
@@ -296,7 +334,10 @@ class Emulator:
         self.throttle_job = None
         self.micropython = micropython
         self.linter = lint.Linter(micropython)
-        self.heap = heap
+        # The host heap is set per run from the calculator KB to emulate and the firmware the
+        # program loads (see run()), unless --host-heap gives an exact size to use as is.
+        self.calc_heap_kb = None if host_heap_override else calc_kb
+        self.host_heap_override = host_heap_override
         self.scale = min(scale, self._max_scale()) if scale > 0 else self._fit_scale()
         self.size_var = tk.StringVar(value=self._size_key(self.scale))
         self.pressed_code = None
@@ -311,6 +352,10 @@ class Emulator:
         self.tap = None
         self.waiting_input = False
         self.generation = 0            # ignores lines from a stopped program
+        self.debugging = False         # the current run is a debug run
+        self.debug_stopped = False     # the program is parked at a line
+        self.debug_main = None         # realpath of the (only) instrumented file
+        self._instr_dir = None         # temp dir holding the instrumented copy
 
         self.back = Image.new("RGB", (LCD_W, LCD_H), WHITE)   # drawn into
         self.front = self.back.copy()                          # shown
@@ -339,6 +384,8 @@ class Emulator:
         f.add_separator()
         f.add_command(label="Run (the editor's program, else run again)",
                       accelerator=MOD_NAME + "+R", command=self.run_key)
+        f.add_command(label="Debug the editor's program",
+                      accelerator=MOD_NAME + "+D", command=self.debug_key)
         f.add_command(label="AC (interrupt)", accelerator="Esc", command=self.ac)
         f.add_command(label="Force stop", accelerator=MOD_NAME + "+.", command=self.stop)
         f.add_separator()
@@ -388,6 +435,7 @@ class Emulator:
         self.root.bind_all("<%s-s>" % MOD, lambda e: self.save_file())
         self.root.bind_all("<%s-S>" % MOD, lambda e: self.save_screenshot())
         self.root.bind_all("<%s-r>" % MOD, lambda e: self.run_key())
+        self.root.bind_all("<%s-d>" % MOD, lambda e: self.debug_key())
         self.root.bind_all("<%s-period>" % MOD, lambda e: self.stop())
         for key in ("plus", "equal", "KP_Add"):
             self.root.bind_all("<%s-%s>" % (MOD, key), lambda e: self.step_scale(1))
@@ -441,6 +489,14 @@ class Emulator:
         self.big_canvas.pack(padx=1, pady=1)
         self.big_item = self.big_canvas.create_image(0, 0, anchor="nw")
         self.editor = editor.Editor(self.right, STORAGE, self.linter, on_run=self.run_editor,
+                                    debug_cbs={"debug": self.debug_editor,
+                                               "continue": lambda: self.debug_cmd("c"),
+                                               "step": lambda: self.debug_cmd("s"),
+                                               "next": lambda: self.debug_cmd("n"),
+                                               "out": lambda: self.debug_cmd("o"),
+                                               "stop": self.stop,
+                                               "eval": self.debug_eval,
+                                               "breakpoints": self.debug_breakpoints_changed},
                                     bg=BODY, mono=MONO, mod=MOD)
         shell = self.shell = tk.Frame(self.right, bg=BODY)
         tk.Label(shell, text="Shell", bg=BODY, fg="#555555", anchor="w",
@@ -780,6 +836,14 @@ class Emulator:
         self.run(*program_of(self.editor.path))
         self.top.focus_set()           # so the keyboard plays the program
 
+    def debug_key(self):
+        """Cmd+D: debug the editor's program (shows the editor panel if it is hidden)."""
+        if not self.editor_var.get():
+            self.editor_var.set(True)
+            self._apply_panels()
+        if self.editor.python:
+            self.debug_editor()
+
     def save_file(self):
         if self.editor_var.get():
             self.editor.save()
@@ -803,13 +867,16 @@ class Emulator:
                 self.editor.show_runtime_error(real, int(line), lines[-1] if lines else "")
                 return
 
-    def run(self, main, folder):
+    def run(self, main, folder, debug=False, instr_dir=None, init_line=None):
         self.stop(quiet=True)
         self.editor.clear_runtime_error()
         self.program = (main, folder)
         self.generation += 1
         self.paused = False
         self.held = self.tap = None
+        self.debugging = debug
+        self.debug_stopped = False
+        self.debug_main = os.path.realpath(main) if debug else None
         self.back.paste(WHITE, (0, 0, LCD_W, LCD_H))
         self.front = self.back.copy()
         self.refresh_lcd()
@@ -820,9 +887,17 @@ class Emulator:
         except ValueError:           # a program on another drive (Windows)
             name = main
         self.root.title("GRAPH MATH+ emulator - %s" % name)
-        self.set_status("running %s" % os.path.basename(main))
-        cmd = [self.micropython, "-X", "heapsize=%s" % self.heap,
-               BOOTSTRAP, RUNTIME, main, folder, run_mode(main)]
+        self.set_status(("debugging %s" if debug else "running %s") % os.path.basename(main))
+        firmware = firmware_modules(folder)
+        if debug:
+            # Instrumentation inflates the heap, so a debug run is not memory-faithful: give it
+            # a large heap and leave the calculator-heap emulation to ordinary runs.
+            cmd = [self.micropython, "-X", "heapsize=1024k",
+                   BOOTSTRAP, RUNTIME, main, folder, "debug", firmware, instr_dir]
+        else:
+            heap = self.host_heap_override or host_heap(self.calc_heap_kb, firmware)
+            cmd = [self.micropython, "-X", "heapsize=%s" % heap,
+                   BOOTSTRAP, RUNTIME, main, folder, run_mode(main), firmware]
         try:
             self.proc = procctl.popen(cmd, cwd=folder)
         except OSError as exc:
@@ -830,7 +905,11 @@ class Emulator:
             self.write_console("Cannot start MicroPython: %s\n" % exc)
             self.set_status("not running")
             return
-        if main_guard(main):
+        if debug:
+            self.editor.start_debug()
+            self.editor.set_debug_buttons(stopped=False)
+            self.reply(init_line)        # breakpoints + run mode, read by _dbg.init()
+        if main_guard(main) and not debug:
             self.write_console(
                 "Note: this program starts under if __name__ == \"__main__\":. The calculator\n"
                 "imports scripts, so __name__ is \"%s\" and that code does not run, here or\n"
@@ -839,6 +918,75 @@ class Emulator:
         gen = self.generation
         threading.Thread(target=self._reader, args=(self.proc, gen), daemon=True).start()
         self._throttle_restart()
+
+    # ---- debugger ------------------------------------------------------------
+
+    def debug_editor(self):
+        """Debug button: instrument the editor's program and run it under the debugger."""
+        if not self.editor.python or not self.editor.save():
+            return
+        main, folder = program_of(self.editor.path)
+        try:
+            with open(main, encoding="utf-8", errors="replace") as f:
+                source = f.read()
+            instrumented, stop_lines = debugsource.instrument(source, main)
+        except SyntaxError as exc:
+            self.write_console("Cannot debug %s: %s\n" % (os.path.basename(main), exc))
+            self.show_shell(force=True)
+            return
+        self.editor.set_stop_lines(main, stop_lines)
+        instr_dir = self._debug_dir()
+        name = os.path.basename(main)
+        try:
+            with open(os.path.join(instr_dir, name), "w", encoding="utf-8", newline="\n") as f:
+                f.write(instrumented)
+        except OSError as exc:
+            self.write_console("Cannot prepare the debug run: %s\n" % exc)
+            return
+        bps = self.editor.breakpoints_for(main)
+        mode = "run" if bps else "step"      # no breakpoints: stop at the first line
+        init_line = " ".join([mode] + [str(n) for n in bps])
+        self.run(main, folder, debug=True, instr_dir=instr_dir, init_line=init_line)
+        self.top.focus_set()
+
+    def _debug_dir(self):
+        if self._instr_dir is None:
+            import tempfile
+            self._instr_dir = tempfile.mkdtemp(prefix="graphmath-debug-")
+        else:
+            for f in os.listdir(self._instr_dir):
+                try:
+                    os.remove(os.path.join(self._instr_dir, f))
+                except OSError:
+                    pass
+        return self._instr_dir
+
+    def debug_cmd(self, letter):
+        """Continue / step / next / out: resume the parked program."""
+        if not (self.debugging and self.debug_stopped):
+            return
+        self.debug_stopped = False
+        self.editor.clear_debug_line()
+        self.editor.set_debug_buttons(stopped=False)
+        self.set_status("debugging (running)")
+        self.reply(letter)
+
+    def debug_eval(self, expr):
+        if self.debugging and self.debug_stopped:
+            self.reply("e " + expr)
+
+    def debug_breakpoints_changed(self, path, lines):
+        """A breakpoint was toggled. Only safe to send while parked: when the program runs
+        free, stdin carries getkey/input answers. A toggle made while running is re-synced at
+        the next stop (see the "D" handler)."""
+        if self.debug_stopped and path == self.debug_main:
+            self.reply("b " + " ".join(str(n) for n in lines))
+
+    def _end_debug_ui(self):
+        if self.debugging or self.debug_stopped:
+            self.debugging = False
+            self.debug_stopped = False
+            self.editor.end_debug()
 
     def _reader(self, proc, gen):
         for line in proc.stdout:
@@ -911,6 +1059,7 @@ class Emulator:
         proc, self.proc = self.proc, None
         self.paused = False
         self._end_input()
+        self._end_debug_ui()
         if proc and proc.poll() is None:
             proc.kill()
             if not quiet:
@@ -994,16 +1143,33 @@ class Emulator:
                         " --heap 96k to see whether this program fits in a larger heap.]\n" % kb)
         elif op == "A":
             self.set_status("stopped with AC")
+        elif op == "D":                    # debugger: stopped at a line
+            _, line, depth = cmd.split(" ")
+            self.debug_stopped = True
+            self.editor.show_debug_line(self.debug_main, int(line))
+            self.editor.set_debug_buttons(stopped=True)
+            self.set_status("stopped at line %s" % line)
+            # Re-sync breakpoints: any toggled while the program ran free arrive now.
+            self.reply("b " + " ".join(str(n) for n in self.editor.breakpoints_for(self.debug_main)))
+        elif op == "L":                    # debugger: the stopped frame's variables
+            fields = cmd[1:].split("\x1f")[1:]
+            pairs = [(fields[i], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
+            self.editor.set_debug_locals(pairs)
+        elif op == "V":                    # debugger: the result of an eval
+            rest = cmd[1:].strip()
+            ok, _, value = rest.partition(" ")
+            self.editor.show_eval_result(value if ok == "ok" else "error: " + value)
         return False
 
     def _finished(self):
         # The calculator also updates the drawing screen when a script ends.
         self.show()
         self._end_input()
+        self._end_debug_ui()
         if self.proc and self.proc.returncode not in (0, None):
             self.write_console("\n[MicroPython exited with code %d]\n" % self.proc.returncode)
             self.set_status("crashed")
-        elif self.status_text.startswith("running"):
+        elif self.status_text.startswith(("running", "debugging", "stopped at line")):
             self.set_status("finished")
         self.proc = None
 
@@ -1053,6 +1219,9 @@ class Emulator:
         if not self.editor.can_close():
             return
         self.stop(quiet=True)
+        if self._instr_dir:
+            import shutil
+            shutil.rmtree(self._instr_dir, ignore_errors=True)
         self.root.destroy()
 
 
@@ -1092,10 +1261,8 @@ def main(argv=None):
         except (AttributeError, OSError):
             pass
     root = tk.Tk()
-    calc_kb = heap_kb(args.heap)
-    emu = Emulator(root, args.micropython, args.host_heap or host_heap(calc_kb),
+    emu = Emulator(root, args.micropython, heap_kb(args.heap), args.host_heap,
                    args.scale, args.speed)
-    emu.calc_heap_kb = None if args.host_heap else calc_kb
     if not args.no_editor:          # the editor is open by default
         emu.editor_var.set(True)
         emu._apply_panels()
