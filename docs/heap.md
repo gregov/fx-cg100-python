@@ -61,8 +61,10 @@ smallest `-X heapsize` at which the program ends the same way as with a large he
 
 Measured on 12 December 2026. Program names are as they were in `storage/` then, so
 `games/metrodash` is now `storage/metrodash` and the others are no longer in this folder.
-`games/Noughts` uses `turtle`, which the emulator does not have. Measure the programs in
-`storage/` now with `python3 emulator/testgames.py --min-heap storage`.
+`games/Noughts` uses `turtle`, which the emulator now provides (as a Python module on the
+heap, along with `matplotlib.pyplot`; the two add about 23 KB to the runtime baseline that
+`bootstrap.py` reports and the measuring tools subtract, so program figures are unaffected).
+Measure the programs in `storage/` now with `python3 emulator/testgames.py --min-heap storage`.
 
 "finished" means the game ended by itself (usually game over), "survived" that it was
 still running after 1,500 key reads, "timeout" that the 400 s limit came first (pacman2

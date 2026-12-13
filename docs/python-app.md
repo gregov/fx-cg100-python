@@ -77,6 +77,53 @@ The manual's own example confirms one value: holding **5** makes `getkey()` retu
 
 Note that these are **not** ASCII codes: the key **1** returns 81, not 49.
 
+## `turtle` module
+
+Casio's own `turtle`, not PC Python's: the coordinates are fixed and only the functions
+below exist (software manual, "turtle Module"). It draws to the same screen as `casioplot`.
+The origin is at the centre, `x` from −192 to 191 and `y` from −95 to 96, with `y` pointing
+up. East is heading 0, north 90, west 180, south 270; turns are counterclockwise.
+
+| Group | Functions |
+|---|---|
+| Pen | `pendown()`, `penup()`, `isdown()`, `pencolor(name)` / `pencolor([r,g,b])` (0–1) / `pencolor()`, `pensize(n)` / `width(n)` / `pensize()` (0–5) |
+| Move | `forward(n)`, `backward(n)`, `right(a)`, `left(a)`, `setheading(a)`, `goto(x,y)` / `setposition(x,y)`, `setx(x)`, `sety(y)`, `home()` |
+| Draw | `circle(radius[,extent=360])` (counterclockwise), `write(text)` |
+| Shape | `shape("classic"/"turtle")` / `shape()`, `speed(0..10` or keyword`)` / `speed()`, `showturtle()`, `hideturtle()`, `isvisible()` |
+| Status | `xcor()`, `ycor()`, `position()`, `distance(x,y)`, `towards(x,y)`, `heading()` |
+| Reset | `reset()` (clear + default state), `clear()` (clear, keep state) |
+
+Colour names: black, blue, green, red, cyan, yellow, magenta, white, orange, purple, brown,
+pink, grey. Defaults after `reset()`: position (0, 0), heading 0 (east), colour black, pen
+down, width 1, speed 5, shown, shape "classic". The status functions print nothing from a
+`.py` file unless wrapped in `print()` (an ordinary expression statement, as in any script).
+
+## `matplotlib.pyplot` module
+
+Casio's own small `matplotlib.pyplot`, not PC Python's (software manual, "matplotlib.pyplot
+Module"). Drawing calls are stored and rendered on the `casioplot` screen by `show()`, which
+maps the data to the 384 × 192 area using the current axis range, then clears the drawing and
+resets the axis, grid and automatic colour. Point markers are always `+`; the axis and
+`text` are always black.
+
+| Function | Behaviour |
+|---|---|
+| `show()` | Draw everything stored since the last `show()`, then reset. |
+| `plot([x,]y[,color])` | A point, or a polyline. `x` defaults to `[0,1,2,…]`. |
+| `scatter(x,y)` | Points (`+` markers). |
+| `bar(x,y[,width=0.8])` | Bars from the x-axis. |
+| `hist(x[,bins=10])` | Histogram; `bins` is a count or a list of edges. |
+| `arrow(x,y,dx,dy[,edgecolor,facecolor,head_width,head_length])` | An arrow from (x, y). |
+| `text(x,y,s)` | Text at (x, y). |
+| `axis([xmin,xmax,ymin,ymax])` / `axis("on"/"off"/"auto")` / `axis()` | Set, show/hide, or read the axis range (default `[0,1,0,1]`). |
+| `grid(option[,color=…])` / `grid()` | Turn the grid on/off (toggles with no argument). |
+
+The axis auto-adjusts to the data for `plot`, `scatter`, `bar` and `hist` when `axis()` was
+not called; `arrow` and `text` do not adjust it. When a colour is omitted the automatic
+sequence blue, red, green, magenta, black, cyan, yellow is used, reset by each `show()`.
+Colour keywords and one-letter abbreviations: b/blue, r/red, g/green, m/magenta, k/black,
+c/cyan, y/yellow, w/white, grey, orange, purple, brown, pink.
+
 ## Confirmed on the device
 
 These come from games that run on a CG100 / GRAPH MATH+ and from fixes made after testing

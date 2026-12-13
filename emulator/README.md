@@ -169,8 +169,11 @@ colours must be three integers 0–255, and `draw_string` text must be printable
 * **Text.** Characters sit on the calculator's grid (above), but the glyphs are the computer's own
   monospace font (Menlo, Consolas or DejaVu Sans Mono), not the calculator's.
 * **Screen.** Only the 384 × 192 drawing area is shown, not the status bar.
-* **`turtle` and `matplotlib.pyplot`** are not provided; programs that import them stop
-  with `ImportError`.
+* **`turtle` and `matplotlib.pyplot`** are provided (as Python modules, since the calculator
+  has them in firmware), drawing to the same screen as `casioplot`. Two small differences: the
+  live turtle cursor (the arrow or turtle icon) is not drawn, only the path it traces; and the
+  plots `matplotlib.pyplot` renders are laid out by the emulator, so axes, grid and labels are
+  approximations of the calculator's, not pixel-for-pixel copies.
 * The calculator's own Python editor, catalogue and the Shell's `>>>` prompt are not emulated.
   The emulator has its own [editor](#the-editor) for the files in `storage/`.
 

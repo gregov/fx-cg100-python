@@ -35,8 +35,13 @@ builtins.input = _input
 
 # Built into the calculator's firmware; here they are Python modules on the
 # heap. Load them first and report what they take, so tools can subtract it.
+# turtle and matplotlib.pyplot are loaded too (not only when the program imports
+# them) so their cost is in the baseline and never charged to the program, as on
+# the device where all four are firmware.
 import casioplot
 import random
+import turtle
+import matplotlib.pyplot
 
 gc.collect()
 sys.stdout.write("\x01M %d\n" % gc.mem_alloc())

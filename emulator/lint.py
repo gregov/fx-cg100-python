@@ -34,13 +34,24 @@ SYNTAXCHECK = os.path.join(RUNTIME, "syntaxcheck.py")
 MAX_LINES = 300       # the editor opens at most this many lines ...
 MAX_COLUMNS = 255     # ... of at most this many characters (manual p. 99, 106)
 
-# Modules on the calculator (docs/python-app.md). The emulator lacks the last two.
+# Modules on the calculator (docs/python-app.md). All are emulated.
 CALC_MODULES = ("math", "random", "casioplot", "turtle", "matplotlib")
-NOT_EMULATED = ("turtle", "matplotlib")
 # casioplot as the manual gives it (the emulator's own file also exposes `sys`).
 CASIOPLOT_API = {"show_screen": (0, 0), "clear_screen": (0, 0), "getkey": (0, 0),
                  "set_pixel": (2, 3), "get_pixel": (2, 2), "draw_string": (3, 5)}
 SIZES = ("small", "medium", "large")
+# The functions turtle and matplotlib.pyplot give (software manual). Used to flag
+# names the calculator's version of these modules does not have.
+TURTLE_API = frozenset((
+    "pendown penup isdown pencolor pensize width right left setheading forward backward "
+    "goto setposition setx sety home circle write shape speed showturtle hideturtle "
+    "isvisible xcor ycor position distance towards heading reset clear").split())
+PYPLOT_API = frozenset("show plot scatter bar hist arrow text axis grid".split())
+# Calculator modules whose names we can list, keyed by the dotted module name.
+LISTABLE_MODULES = {"turtle": TURTLE_API, "matplotlib.pyplot": PYPLOT_API}
+# Modules whose "no such name" message is worth qualifying with "on the calculator",
+# because the calculator's version is a subset of a module that also exists on a PC.
+_CALC_FIRMWARE = ("random", "turtle", "matplotlib.pyplot")
 # Used when the MicroPython binary cannot be asked.
 FALLBACK_MODULES = {
     "math": "acos acosh asin asinh atan atan2 atanh ceil copysign cos cosh degrees e erf erfc "
@@ -215,6 +226,8 @@ class Linter:
         """Public names of a calculator module, or None for one we cannot list."""
         if module == "casioplot":
             return set(CASIOPLOT_API)
+        if module in LISTABLE_MODULES:
+            return set(LISTABLE_MODULES[module])
         names = self._module_info()[1].get(module)
         return names
 
@@ -278,6 +291,8 @@ class Linter:
         """Names `from module import *` brings in; {None} when they cannot be known."""
         if module == "casioplot":
             return set(CASIOPLOT_API)
+        if module in LISTABLE_MODULES:
+            return set(LISTABLE_MODULES[module])
         if module in ("math", "random"):
             return set(self.module_names(module) or ()) or {None}
         names = self.sibling(folder, module) if module else None
@@ -409,6 +424,9 @@ class _Checker(ast.NodeVisitor):
                 self.rebound.add(n.name)
             elif isinstance(n, ast.Import):
                 for a in n.names:
+                    if a.name == "matplotlib.pyplot" and a.asname:
+                        self.module_alias[a.asname] = "matplotlib.pyplot"
+                        continue
                     top = a.name.split(".")[0]
                     if "." not in a.name and self.module_kind(top):
                         self.module_alias[a.asname or top] = top
@@ -551,12 +569,12 @@ class _Checker(ast.NodeVisitor):
         kind = self.check_module(node, module, names)
         for a in names:
             self.imports.append((a, a.asname or a.name, self.optional > 0))
-            if kind in ("math", "random", "casioplot", "sibling") and not self.optional:
+            if kind in ("math", "random", "casioplot", "sibling", "calc") and not self.optional:
                 have = self.module_members(kind, module)
                 if have is not None and a.name not in have:
                     self.bad_imports.add(id(a))
                     self.err(a, ERROR, "import", "Module '%s' has no name '%s'%s." % (
-                        module, a.name, " on the calculator" if module == "random" else ""))
+                        module, a.name, " on the calculator" if module in _CALC_FIRMWARE else ""))
 
     def module_members(self, kind, module):
         if kind == "sibling":
@@ -565,8 +583,9 @@ class _Checker(ast.NodeVisitor):
         return self.linter.module_names(module)
 
     def module_kind(self, top):
-        """"math"/"random"/"casioplot" for modules we can list, "calc" for the other
-        calculator modules, "sibling" for a .py file in the program's folder, else None."""
+        """"math"/"random"/"casioplot" for those modules, "calc" for the other calculator
+        modules (turtle, matplotlib), "sibling" for a .py file in the program's folder, else
+        None. Listable names come from module_names(), not from this kind."""
         if top in ("math", "random", "casioplot"):
             return top
         if top in CALC_MODULES:
@@ -585,10 +604,6 @@ class _Checker(ast.NodeVisitor):
             if top == "matplotlib" and dotted not in ("matplotlib", "matplotlib.pyplot"):
                 self.bad_imports.update(id(a) for a in aliases)
                 self.err(node, ERROR, "import", "Only matplotlib.pyplot exists on the calculator.")
-            else:
-                self.err(node, WARNING, "not-emulated",
-                         "'%s' is on the calculator, but this emulator does not provide it: "
-                         "the program stops with ImportError here." % dotted)
         elif kind is None:
             if top == "time":
                 msg = "The calculator has no time module; programs pace themselves with empty loops."
@@ -622,11 +637,11 @@ class _Checker(ast.NodeVisitor):
         if isinstance(base, ast.Name) and isinstance(node.ctx, ast.Load):
             module = self.module_alias.get(base.id)
             if module and self.only_binding(base.id):
-                kind = module if module in ("math", "random", "casioplot") else "sibling"
+                kind = "sibling" if self.module_kind(module.split(".")[0]) == "sibling" else module
                 have = self.module_members(kind, module)
                 if have is not None and node.attr not in have and not node.attr.startswith("__"):
                     self.err(node, ERROR, "no-attribute", "Module '%s' has no attribute '%s'%s." % (
-                        module, node.attr, " on the calculator" if module == "random" else ""))
+                        module, node.attr, " on the calculator" if module in _CALC_FIRMWARE else ""))
         self.generic_visit(node)
 
     def only_binding(self, name):

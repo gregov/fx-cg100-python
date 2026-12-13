@@ -130,11 +130,13 @@ AC = 65    # raises KeyboardInterrupt in the program; never sent to getkey()
 # calculator need up to 62 KB on a 32-bit build of MicroPython 1.9.4, so it
 # has at least that much (docs/heap.md). --heap is in those calculator KB.
 # The macOS and Windows builds are 64-bit and needs 1.5 times as much for the same program
-# (within 2 KB for every large game measured), plus about 7 KB for the
-# emulator's own casioplot and random, which the calculator has built in.
+# (within 2 KB for every large game measured), plus about 30 KB for the
+# emulator's own casioplot, random, turtle and matplotlib.pyplot, which the
+# calculator has built into firmware (bootstrap reports the exact amount as the
+# \x01M baseline, which the measuring tools subtract).
 CALC_HEAP_KB = 62
 HOST_HEAP_FACTOR = 1.5
-HOST_RUNTIME_KB = 7
+HOST_RUNTIME_KB = 30
 
 
 def heap_kb(spec):
