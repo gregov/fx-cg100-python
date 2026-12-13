@@ -6,7 +6,9 @@ the programs on a computer.
 
 ![The emulator: the calculator running matrix on the left; on the right the editor with the file list, the linter's problem list and the Shell](docs/emulator.png)
 
-The emulator runs a program in the calculator's own MicroPython 1.9.4.
+The emulator runs a program in the calculator's own MicroPython 1.9.4, and provides the
+modules it has in firmware — `casioplot`, `turtle` and `matplotlib.pyplot` — so programs
+that draw with any of them run.
 
 ## Layout
 
@@ -63,8 +65,9 @@ and pick a program from the **Programs** menu. On Windows you need Python 3.10+ 
 The window opens with an editor panel (hide it with Cmd+E or `--no-editor`): it edits the
 files in `storage/` and lints them. A linter checks the code as you type and flags what
 would fail on the calculator — unsupported syntax (no f-strings in MicroPython 1.9.4),
-non-ASCII text, over-long files, modules the device lacks, undefined names and bad
-`casioplot` calls — so you catch the mistakes before copying the program to the device.
+non-ASCII text, over-long files, modules the device lacks, undefined names, bad `casioplot`
+calls, and names the drawing modules (`casioplot`, `turtle`, `matplotlib.pyplot`) do not
+have — so you catch the mistakes before copying the program to the device.
 See [emulator/README.md](emulator/README.md#the-editor).
 
 ## Writing a program
