@@ -61,7 +61,10 @@ and pick a program from the **Programs** menu. On Windows you need Python 3.10+ 
 `pip install pillow`; see [emulator/README.md](emulator/README.md#windows).
 
 The window opens with an editor panel (hide it with Cmd+E or `--no-editor`): it edits the
-files in `storage/` and lints them against the calculator's limits.
+files in `storage/` and lints them. A linter checks the code as you type and flags what
+would fail on the calculator — unsupported syntax (no f-strings in MicroPython 1.9.4),
+non-ASCII text, over-long files, modules the device lacks, undefined names and bad
+`casioplot` calls — so you catch the mistakes before copying the program to the device.
 See [emulator/README.md](emulator/README.md#the-editor).
 
 ## Writing a program
@@ -87,6 +90,9 @@ See [emulator/README.md](emulator/README.md#the-editor).
 
 ## Credits and licences
 
+* This project was built with the help of [Claude](https://claude.com/claude-code)
+  (Anthropic's AI assistant) — code, documentation and tests — written and reviewed under
+  the author's direction. The device research, the design and the final say are the author's.
 * The [MIT licence](LICENSE) covers this project's own code and documents.
 * [storage/matrix](storage/matrix/) was inspired by *Matrix, Text Adventure (Joshua Edition)*
   by Oliver (DevTron), <https://github.com/oliverdevtron/Matrix>. The code, text, design and

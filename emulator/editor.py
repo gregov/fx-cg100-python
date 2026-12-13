@@ -63,7 +63,14 @@ IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 class _Text(tk.Text):
     """A Text that tells its owner about changes: <<Change>> when the content changes,
-    <<Cursor>> when the insertion point moves, <<Scroll>> when the view moves."""
+    <<Cursor>> when the insertion point moves, <<Scroll>> when the view moves.
+
+    The events are queued (when="tail"), not delivered synchronously (when="now").
+    `edit undo`/`edit redo` replay their changes by calling this widget's own
+    insert/delete/mark-set subcommands, which pass back through this proxy; delivering
+    the notification synchronously would re-enter the widget in the middle of the undo
+    and send its internal walk into an infinite loop (a double Ctrl+Z froze the editor).
+    Queuing lets the undo finish first, then runs the handler on the settled buffer."""
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
@@ -75,11 +82,11 @@ class _Text(tk.Text):
         result = self.tk.call((self._orig,) + args)
         what = args[0] if args else ""
         if what in ("insert", "delete", "replace"):
-            self.event_generate("<<Change>>", when="now")
+            self.event_generate("<<Change>>", when="tail")
         elif args[:3] == ("mark", "set", "insert"):
-            self.event_generate("<<Cursor>>", when="now")
+            self.event_generate("<<Cursor>>", when="tail")
         elif what in ("xview", "yview") and len(args) > 1:
-            self.event_generate("<<Scroll>>", when="now")
+            self.event_generate("<<Scroll>>", when="tail")
         return result
 
 

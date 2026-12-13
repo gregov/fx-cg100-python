@@ -159,6 +159,13 @@ colours must be three integers 0–255, and `draw_string` text must be printable
 * **Speed.** Programs run much faster than on the device.
 * **Heap size.** 62 KB is a measured lower bound; the calculator may have more. A program
   that runs out of memory here may still fit on the device (the Shell says so).
+* **Not a guarantee it runs on the device.** The emulator runs the same MicroPython 1.9.4, and
+  the linter flags the device's documented limits, so most things that fail on the calculator
+  fail here too. But the exact heap, instruction speed, key-repeat rate and BACK-key behaviour
+  on the hardware are not all known, so a program that runs here can still fail on the device
+  (most often `MemoryError`, or timing a game paces by empty loops). Programs marked "Not yet
+  run on a calculator" in [../docs/programs/README.md](../docs/programs/README.md) are exactly
+  those this has not yet been confirmed for.
 * **Text.** Characters sit on the calculator's grid (above), but the glyphs are the computer's own
   monospace font (Menlo, Consolas or DejaVu Sans Mono), not the calculator's.
 * **Screen.** Only the 384 × 192 drawing area is shown, not the status bar.
