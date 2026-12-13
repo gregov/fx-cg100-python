@@ -41,35 +41,72 @@ LBL_BLUE = (14, 62, 160)
 LBL_RED = (208, 44, 48)
 WHITE = (244, 244, 244)
 
+# Each logical font maps to candidate (path, .ttc index) pairs tried in order; the
+# first that loads wins, else Pillow's default. macOS fonts (the reference look) come
+# first, then stock Windows fonts, then common Linux (DejaVu/Liberation) ones, so the
+# keypad labels render everywhere. Without the Windows and Linux fallbacks every text
+# label on the keys was blank off macOS (the vector-drawn glyphs still showed).
+_MAC = "/System/Library/Fonts/"
+_MACX = _MAC + "Supplemental/"
+_WIN = "C:/Windows/Fonts/"
+_DEJAVU_DIRS = ("/usr/share/fonts/truetype/dejavu/", "/usr/share/fonts/dejavu/")
+_LIB = "/usr/share/fonts/truetype/liberation/"
+
+
+def _dj(*names):
+    """DejaVu/Liberation files under the usual Linux font directories, with .ttc index 0."""
+    out = []
+    for name in names:
+        dirs = (_LIB,) if name.startswith("Liberation") else _DEJAVU_DIRS
+        out += [(d + name, 0) for d in dirs]
+    return out
+
+
 FONTS = {
-    "cond-bold": ("/System/Library/Fonts/Avenir Next Condensed.ttc", 0),
-    "cond-demi": ("/System/Library/Fonts/Avenir Next Condensed.ttc", 2),
-    "cond-med": ("/System/Library/Fonts/Avenir Next Condensed.ttc", 5),
-    "next-med": ("/System/Library/Fonts/Avenir Next.ttc", 5),
-    "next-reg": ("/System/Library/Fonts/Avenir Next.ttc", 7),
-    "next-bold": ("/System/Library/Fonts/Avenir Next.ttc", 0),
-    "next-demi": ("/System/Library/Fonts/Avenir Next.ttc", 2),
-    "futura": ("/System/Library/Fonts/Futura.ttc", 0),
-    "black": ("/System/Library/Fonts/Supplemental/Arial Black.ttf", 0),
-    "serif-i": ("/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf", 0),
-    "serif-bi": ("/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf", 0),
-    "sans": ("/System/Library/Fonts/Helvetica.ttc", 0),
-    "sans-bold": ("/System/Library/Fonts/Helvetica.ttc", 1),
-    "uni": ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
+    # condensed sans (ON/OK/AC/EXE, SHIFT/function names): Avenir Next Condensed
+    "cond-bold": [(_MAC + "Avenir Next Condensed.ttc", 0), (_WIN + "bahnschrift.ttf", 0),
+                  (_WIN + "arialbd.ttf", 0)] + _dj("DejaVuSansCondensed-Bold.ttf", "DejaVuSans-Bold.ttf"),
+    "cond-demi": [(_MAC + "Avenir Next Condensed.ttc", 2), (_WIN + "bahnschrift.ttf", 0),
+                  (_WIN + "arialbd.ttf", 0)] + _dj("DejaVuSansCondensed-Bold.ttf", "DejaVuSans-Bold.ttf"),
+    "cond-med": [(_MAC + "Avenir Next Condensed.ttc", 5), (_WIN + "bahnschrift.ttf", 0),
+                 (_WIN + "arial.ttf", 0)] + _dj("DejaVuSansCondensed.ttf", "DejaVuSans.ttf"),
+    # upright sans (small legends, logos)
+    "next-med": [(_MAC + "Avenir Next.ttc", 5), (_WIN + "segoeui.ttf", 0),
+                 (_WIN + "arial.ttf", 0)] + _dj("DejaVuSans.ttf"),
+    "next-reg": [(_MAC + "Avenir Next.ttc", 7), (_WIN + "segoeui.ttf", 0),
+                 (_WIN + "arial.ttf", 0)] + _dj("DejaVuSans.ttf"),
+    "next-bold": [(_MAC + "Avenir Next.ttc", 0), (_WIN + "segoeuib.ttf", 0),
+                  (_WIN + "arialbd.ttf", 0)] + _dj("DejaVuSans-Bold.ttf"),
+    "next-demi": [(_MAC + "Avenir Next.ttc", 2), (_WIN + "seguisb.ttf", 0), (_WIN + "segoeuib.ttf", 0),
+                  (_WIN + "arialbd.ttf", 0)] + _dj("DejaVuSans-Bold.ttf"),
+    "futura": [(_MAC + "Futura.ttc", 0), (_WIN + "segoeui.ttf", 0),
+               (_WIN + "arial.ttf", 0)] + _dj("DejaVuSans.ttf"),
+    "black": [(_MACX + "Arial Black.ttf", 0), (_WIN + "ariblk.ttf", 0),
+              (_WIN + "arialbd.ttf", 0)] + _dj("DejaVuSans-Bold.ttf"),
+    # serif italic (the x / e / θ variable glyphs)
+    "serif-i": [(_MACX + "Times New Roman Italic.ttf", 0), (_WIN + "timesi.ttf", 0)]
+               + _dj("DejaVuSerif-Italic.ttf", "LiberationSerif-Italic.ttf"),
+    "serif-bi": [(_MACX + "Times New Roman Bold Italic.ttf", 0), (_WIN + "timesbi.ttf", 0)]
+                + _dj("DejaVuSerif-BoldItalic.ttf", "LiberationSerif-BoldItalic.ttf"),
+    "sans": [(_MAC + "Helvetica.ttc", 0), (_WIN + "arial.ttf", 0)] + _dj("DejaVuSans.ttf"),
+    "sans-bold": [(_MAC + "Helvetica.ttc", 1), (_WIN + "arialbd.ttf", 0)] + _dj("DejaVuSans-Bold.ttf"),
+    "uni": [(_MACX + "Arial Unicode.ttf", 0), (_WIN + "arial.ttf", 0)] + _dj("DejaVuSans.ttf"),
 }
 _font_cache = {}
 
 
 def font(name, px):
-    """PIL font by short name at px pixels; falls back to Pillow's default."""
+    """PIL font by short name at px pixels; the first candidate that loads, else default."""
     key = (name, round(px))
     if key not in _font_cache:
-        path, index = FONTS[name]
-        try:
-            f = ImageFont.truetype(path, max(1, round(px)), index=index)
-        except OSError:
-            f = ImageFont.load_default()
-        _font_cache[key] = f
+        f = None
+        for path, index in FONTS[name]:
+            try:
+                f = ImageFont.truetype(path, max(1, round(px)), index=index)
+                break
+            except OSError:
+                continue
+        _font_cache[key] = f or ImageFont.load_default()
     return _font_cache[key]
 
 
@@ -525,6 +562,15 @@ def draw_labels(c):
     c.text(NUM_COLS[4] - 23.2, 669.3, "OFF", "cond-bold", 15, (255, 255, 255), "mm", spacing=0.2)
 
 
+def draw_codes(c):
+    """Each key's getkey() code in small grey type below its cap: a developer aid
+    (the codes are 10*row + column, manual p. 104). Drawn on the case, so they stay
+    put when a key is pressed and keep clear of the icon on the cap."""
+    grey = (124, 124, 130)
+    for code, x, y, r, _style, _icon in KEYS:
+        c.text(x, y + r + 6.5, str(code), "next-med", 8, grey, "mm")
+
+
 def draw_dpad_plate(c):
     plate = (205, 205, 208)
     edge = (190, 190, 194)
@@ -609,6 +655,7 @@ def render_body(s, ss=4):
             continue
         layer, (ox, oy) = draw_key(c, code)
         im.alpha_composite(layer, (round((ox - vx0) * k), round((oy - vy0) * k)))
+    draw_codes(c)
 
     out = im.convert("RGB").resize((round(size[0] / ss), round(size[1] / ss)), Image.LANCZOS)
     return out
