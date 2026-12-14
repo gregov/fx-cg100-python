@@ -16,6 +16,13 @@ def safe(f):
         return f()
     except Exception as e:
         return "ERR " + repr(e)
+# gc is not importable on every CASIO build; degrade to a no-op, not a crash.
+try:
+    import gc
+except ImportError:
+    gc = None
+def gc_collect():
+    gc and gc.collect()
 def add_list(label, items):
     line = label + ": "
     if not items:
@@ -34,15 +41,14 @@ draw_string(60, 100, "please wait", BK, "small")
 show_screen()
 # ---- HEAP (the headline unknown) -------------------------------------------
 sec("HEAP (the key number)")
-import gc
-gc.collect()
-kv("gc.mem_free() after collect", safe(gc.mem_free))
-kv("gc.mem_alloc()", safe(gc.mem_alloc) if hasattr(gc, "mem_alloc") else "n/a")
+gc_collect()
+kv("gc.mem_free() after collect", safe(gc.mem_free) if gc else "n/a (no gc)")
+kv("gc.mem_alloc()", safe(gc.mem_alloc) if gc and hasattr(gc, "mem_alloc") else "n/a")
 def maxblock():
     # Largest bytes() that still allocates: the biggest contiguous free block.
     n, lo, hi = 1024, 0, 0
     while True:
-        gc.collect()
+        gc_collect()
         try:
             b = bytes(n)
             del b
@@ -56,14 +62,14 @@ def maxblock():
             break
     while lo + 256 < hi:
         mid = (lo + hi) // 2
-        gc.collect()
+        gc_collect()
         try:
             b = bytes(mid)
             del b
             lo = mid
         except MemoryError:
             hi = mid
-    gc.collect()
+    gc_collect()
     return lo
 kv("largest bytes() block", safe(maxblock))
 # ---- SYS / runtime ----------------------------------------------------------
@@ -209,7 +215,7 @@ cname, now, diff = get_clock()
 kv("clock", cname or "NONE (no time module)")
 if now:
     def rate(label, count, work):
-        gc.collect()
+        gc_collect()
         t0 = now()
         for i in range(count):
             work()
@@ -217,7 +223,7 @@ if now:
         per = int(count * 1000.0 / ms) if ms > 0 else "inf"
         R.append(label + ": " + str(count) + " in " + str(ms) + " ms = " +
                  str(per) + "/s")
-    gc.collect()
+    gc_collect()
     t0 = now()
     for i in range(200000):
         pass
