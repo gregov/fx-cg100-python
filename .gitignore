@@ -228,3 +228,12 @@ __marimo__/
 # App packaging (packaging/build_app.py)
 build-app/
 dist-app/
+
+# Remastered game ports (cyoa, hamurabi, oregon-trail, rogue, zork) live in the
+# separate fx-cg100-games repo and are copied into storage/ only for local runs in
+# the emulator. Don't track the copies here; they drift as the games are developed there.
+/storage/cyoa/
+/storage/hamurabi/
+/storage/oregon-trail/
+/storage/rogue/
+/storage/zork/
