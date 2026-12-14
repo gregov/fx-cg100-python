@@ -1,10 +1,20 @@
 # Python heap of the GRAPH MATH+
 
-No heap size is published for the Python app. This page works out what can be known
-from programs that are known to run on the calculator.
+No heap size is published for the Python app. This page first worked out a lower bound
+from programs that are known to run on the calculator, and that bound has since been
+replaced by a direct measurement on real hardware.
 
-**Result: the calculator gives a Python program at least 62 KB of heap.** No upper bound
-is known. The emulator uses 62 KB by default (`--heap 62k`).
+**Result: the calculator gives a Python program roughly 955 KB of heap.** The HWPROBE
+program ([../storage/probe/probe.py](../storage/probe/probe.py)), run on a physical
+fx-CG100, allocated a largest contiguous `bytes()` block of **978,944 bytes (~955 KB)**;
+the device has no `gc` module, so `gc.mem_free()` cannot be read, but a block that size
+means the usable heap is about 1 MB. The emulator uses 955 KB by default (`--heap 955k`,
+`CALC_HEAP_KB` in `emulator/graphmath.py`), scaled by 1.5× for its 64-bit build.
+
+The earlier lower bound (**at least 62 KB**, from the consumption study below) still holds
+and remains the reason small heaps were ever a concern; it is simply far below the real
+figure. The consumption table measures how much heap each program *needs*, which is
+unaffected by how much the device *has*.
 
 ## Method
 

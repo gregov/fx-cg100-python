@@ -71,6 +71,13 @@ FALLBACK_BUILTINS = (
     "open ord pow print property range repr reversed round set setattr slice sorted "
     "staticmethod str sum super tuple type zip")
 MODULE_GLOBALS = ("__name__", "__file__", "__class__")
+# Builtins the real fx-CG100 firmware lacks (measured by HWPROBE, storage/probe), even
+# though the emulator's fuller MicroPython 1.9.4 build provides several of them. Flagged so
+# code that would crash on the device is caught here too. (bytearray is already missing from
+# the emulator's own build, so it raised "undefined name" before; listing it here gives the
+# clearer "not on the calculator" message instead.)
+DEVICE_MISSING_BUILTINS = frozenset(
+    "bytearray memoryview frozenset enumerate filter reversed property compile format".split())
 
 MAIN_GUARD_MSG = ('The calculator imports scripts, so __name__ is the module name and this '
                   'block never runs. Call main() at the end of the file instead.')
@@ -349,7 +356,7 @@ class _Checker(ast.NodeVisitor):
         self.linter, self.tree, self.lines = linter, tree, lines
         self.folder = os.path.dirname(os.path.abspath(path)) if path else None
         self.out = []
-        self.builtins = linter.builtin_names() | set(MODULE_GLOBALS)
+        self.builtins = (linter.builtin_names() - DEVICE_MISSING_BUILTINS) | set(MODULE_GLOBALS)
         self.scope = None
         self.names_unknown = False      # a star import we cannot list: do not report names
         self.used = set()               # every name loaded anywhere
@@ -470,7 +477,12 @@ class _Checker(ast.NodeVisitor):
         if isinstance(node.ctx, ast.Load):
             self.used.add(node.id)
             if not self.names_unknown and not self.lookup(node.id):
-                self.err(node, ERROR, "undefined-name", "Undefined name '%s'." % node.id)
+                if node.id in DEVICE_MISSING_BUILTINS:
+                    self.err(node, ERROR, "undefined-name",
+                             "'%s' is not a builtin on the calculator; its MicroPython lacks it."
+                             % node.id)
+                else:
+                    self.err(node, ERROR, "undefined-name", "Undefined name '%s'." % node.id)
 
     def visit_FunctionDef(self, node):
         for d in node.decorator_list:

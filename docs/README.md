@@ -22,7 +22,7 @@ English and was written for this project.
 | File | What it is |
 |---|---|
 | `python-app.md` | The Python app: runtime limits, the `casioplot` API, key-code table, and behaviour confirmed on the device. |
-| `heap.md` | How much Python heap the calculator has (at least 62 KB), and what each program needs. Measured for this project. |
+| `heap.md` | How much Python heap the calculator has (~955 KB, measured on hardware by HWPROBE), and what each program needs. Measured for this project. |
 | `transfer.md` | Connecting by USB and copying files. |
 | `user-guide.md` | A map of the software: keys, apps, menus, settings, memory and files, exam mode. |
 | `guide/` | One reference chapter per group of apps, plus the Setup menu and the function catalogue. |

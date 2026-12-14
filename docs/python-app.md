@@ -147,9 +147,10 @@ community games repository (commit ids in brackets).
 
 ### Python heap
 
-No heap size is published. Games that run on the calculator need up to 62 KB on a 32-bit
-build of MicroPython 1.9.4, so the calculator gives a program **at least 62 KB**. No upper
-bound is known. Method and per-program figures: [heap.md](heap.md).
+No heap size is published, but the HWPROBE program measured a largest contiguous
+`bytes()` block of ~955 KB on a real fx-CG100, so the calculator gives a program
+**roughly 955 KB** of heap. (Games that run on it need up to 62 KB, the former lower
+bound.) Method and per-program figures: [heap.md](heap.md).
 
 ## Input keys in the editor and Shell
 

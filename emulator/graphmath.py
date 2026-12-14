@@ -57,6 +57,14 @@ BUILD_HINT = ("sh emulator/build_micropython.sh --windows   (Docker; or run the 
 LCD_W, LCD_H = 384, 192          # casioplot drawing area (manual p. 103)
 WHITE = (255, 255, 255)
 
+
+def rgb565(r, g, b):
+    """Quantise a colour the way the panel does: it stores RGB565, so the low
+    3 bits of red and blue and the low 2 bits of green are dropped. The real
+    device confirms pure truncation, e.g. (127,127,127)->(120,124,120) and
+    (200,100,50)->(200,100,48) (HWPROBE, storage/probe)."""
+    return (r & 0xF8, g & 0xFC, b & 0xF8)
+
 # Character cells (width, height) of casioplot's three text sizes. The
 # widths come from games that work on the calculator and centre text with
 # len(s) * 8, 12 and 18; the small and medium heights (10, 17) from games
@@ -128,16 +136,17 @@ THROTTLE_MS = 40    # length of one run/pause cycle when throttled
 
 AC = 65    # raises KeyboardInterrupt in the program; never sent to getkey()
 
-# Python heap. No figure is published, but games that run on the
-# calculator need up to 62 KB on a 32-bit build of MicroPython 1.9.4, so it
-# has at least that much (docs/heap.md). --heap is in those calculator KB.
+# Python heap. The device has no gc module, so mem_free() is unreadable, but the
+# HWPROBE program (storage/probe) allocated a largest contiguous bytes() block of
+# 978944 bytes on real hardware, so the usable Python heap is ~955 KB (docs/heap.md).
+# --heap is in those calculator KB.
 # The macOS and Windows builds are 64-bit and need 1.5 times as much for the same program
 # (within 2 KB for every large game measured), plus room for the emulator's own casioplot,
 # random and — when the program imports them — turtle and matplotlib.pyplot, which the calculator
 # has in firmware for free. That room is a per-program reserve (HOST_BASE_KB plus the modules
 # loaded) so the program keeps the full 1.5x heap whichever firmware it uses; bootstrap reports
 # the exact amount as the \x01M baseline, which the measuring tools subtract.
-CALC_HEAP_KB = 62
+CALC_HEAP_KB = 955
 HOST_HEAP_FACTOR = 1.5
 HOST_BASE_KB = 8                                       # casioplot + random + bootstrap's overhead
 FIRMWARE_RESERVE_KB = {"turtle": 9, "matplotlib": 15}  # added only when the program loads them
@@ -1125,10 +1134,10 @@ class Emulator:
         op = cmd[:1]
         if op == "P":
             _, x, y, r, g, b = cmd.split(" ")
-            self.back.putpixel((int(x), int(y)), (int(r), int(g), int(b)))
+            self.back.putpixel((int(x), int(y)), rgb565(int(r), int(g), int(b)))
         elif op == "T":
             _, x, y, size, r, g, b, text = cmd.split(" ", 7)
-            draw_text(self.draw, int(x), int(y), text, (int(r), int(g), int(b)),
+            draw_text(self.draw, int(x), int(y), text, rgb565(int(r), int(g), int(b)),
                       self.fonts[size], size)
         elif op == "C":
             self.back.paste(WHITE, (0, 0, LCD_W, LCD_H))
@@ -1156,9 +1165,10 @@ class Emulator:
                 kb = getattr(self, "calc_heap_kb", None)
                 if kb == CALC_HEAP_KB:
                     self.write_console(
-                        "\n[The emulator gives programs %d KB of heap: the least the calculator\n"
-                        " is known to have (docs/heap.md). It may have more. Run with\n"
-                        " --heap 96k to see whether this program fits in a larger heap.]\n" % kb)
+                        "\n[The emulator gives programs %d KB of heap: about what the real\n"
+                        " calculator measured (docs/heap.md). A MemoryError here means the\n"
+                        " program likely runs out on the device too. Run with a larger --heap\n"
+                        " to confirm that is the cause.]\n" % kb)
         elif op == "A":
             self.set_status("stopped with AC")
         elif op == "D":                    # debugger: stopped at a line

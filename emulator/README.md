@@ -64,7 +64,7 @@ On Windows type `python emulator\graphmath.py ...` (or `py -3`) with backslashes
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--heap SIZE` | `62k` | Calculator heap to emulate. 62 KB is the least the calculator is known to have ([../docs/heap.md](../docs/heap.md)). The macOS build is 64-bit, so the emulator gives it 1.5 × SIZE plus room for the firmware modules the program loads (`casioplot` and `random` always; `turtle` and `matplotlib.pyplot` only when imported), so the program keeps the full 1.5 × SIZE whichever it uses. |
+| `--heap SIZE` | `955k` | Calculator heap to emulate. ~955 KB is what the HWPROBE program measured on a real fx-CG100 ([../docs/heap.md](../docs/heap.md)). The macOS build is 64-bit, so the emulator gives it 1.5 × SIZE plus room for the firmware modules the program loads (`casioplot` and `random` always; `turtle` and `matplotlib.pyplot` only when imported), so the program keeps the full 1.5 × SIZE whichever it uses. |
 | `--host-heap SIZE` | – | Pass this `-X heapsize` to MicroPython unchanged instead. |
 | `--scale N` | fit screen | Size of the calculator. 1.0 is the size of the product photo (870 px tall); the default fits the screen height. Also in **View > Calculator size** (50–200 %, or Fit to screen) and with Cmd/Ctrl + `+` / `-`, which resize the window while it runs (sizes too big for your display are greyed out, and `--scale` is capped the same way). The **Editor**, **Shell** and **Screen** buttons under the calculator show or hide those panels. The Screen panel (also View > Screen panel) is the 384 × 192 drawing alone, magnified by a whole number, 2×–6× (View > Screen panel zoom), so each calculator pixel is a sharp square; the calculator shrinks to make room when needed. The look is drawn by [skin.py](skin.py) from that photo. |
 | `--speed PERCENT` | `100` | Run programs at this percent of full speed (1-100). Also the **Speed** menu, which can change it while a program runs. It pauses and resumes the MicroPython process in a 40 ms cycle, so it slows tight loops too. Timing in the program (`time.sleep`) is unaffected by the pauses, but everything else slows down. |
@@ -158,8 +158,8 @@ colours must be three integers 0–255, and `draw_string` text must be printable
 ## Known differences from the calculator
 
 * **Speed.** Programs run much faster than on the device.
-* **Heap size.** 62 KB is a measured lower bound; the calculator may have more. A program
-  that runs out of memory here may still fit on the device (the Shell says so).
+* **Heap size.** ~955 KB is what HWPROBE measured on the device, so a program that runs out
+  of memory here will likely run out on the calculator too.
 * **Not a guarantee it runs on the device.** The emulator runs the same MicroPython 1.9.4, and
   the linter flags the device's documented limits, so most things that fail on the calculator
   fail here too. But the exact heap, instruction speed, key-repeat rate and BACK-key behaviour
