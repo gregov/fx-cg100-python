@@ -27,6 +27,12 @@
 # * No bytearray built-in. The calculator has none:
 #   programs that use it stop with "NameError: bytearray is not defined"
 #   (seen on a CG100, ayush-jha-ai/Casio-CG100-Games commit 9c0e2f9).
+# * No gc module. The calculator does not expose it, so a program's `import gc`
+#   must raise ImportError (confirmed on a real CG100). The module's code is kept
+#   but registered under the private name _emu_gc, so the harness
+#   (runtime/bootstrap.py) can still read the heap for its baseline while
+#   `import gc` from a program fails exactly as on the device. The garbage
+#   collector itself (py/gc.c) is unaffected; only the Python-facing name changes.
 
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -59,6 +65,12 @@ sed -i.orig \
 # as 1.9.4's array code needs it), so using it raises NameError.
 sed -i.orig '/MP_QSTR_bytearray), MP_ROM_PTR(&mp_type_bytearray)/d' "$WORK/py/modbuiltins.c"
 ! grep -q "MP_QSTR_bytearray), MP_ROM_PTR" "$WORK/py/modbuiltins.c"
+# No gc module for programs: register it under the private name _emu_gc instead
+# of gc, so `import gc` raises ImportError (as on the device) while the harness
+# reaches the heap functions via `import _emu_gc`. The collector itself is kept.
+sed -i.orig 's/{ MP_ROM_QSTR(MP_QSTR_gc), MP_ROM_PTR(&mp_module_gc) }/{ MP_ROM_QSTR(MP_QSTR__emu_gc), MP_ROM_PTR(\&mp_module_gc) }/' "$WORK/py/objmodule.c"
+grep -q "MP_QSTR__emu_gc), MP_ROM_PTR" "$WORK/py/objmodule.c"
+! grep -q "MP_QSTR_gc), MP_ROM_PTR(&mp_module_gc)" "$WORK/py/objmodule.c"
 grep -q "MICROPY_ASYNC_KBD_INTR      (0)" "$CFG"
 grep -q "URANDOM_EXTRA_FUNCS (1)" "$CFG"
 

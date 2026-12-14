@@ -15,7 +15,10 @@
 # debugger hook active; see runtime/_dbg.py.
 
 import sys
-import gc
+# The device has no gc module, so the build registers it privately as _emu_gc
+# (see build_micropython.sh); a program's own `import gc` raises ImportError,
+# as on hardware. The harness still needs it to measure the heap baseline below.
+import _emu_gc as gc
 
 runtime_dir = sys.argv[1]
 path = sys.argv[2]
