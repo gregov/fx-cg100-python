@@ -350,6 +350,7 @@ class Emulator:
         self.host_heap_override = host_heap_override
         self.scale = min(scale, self._max_scale()) if scale > 0 else self._fit_scale()
         self.size_var = tk.StringVar(value=self._size_key(self.scale))
+        self.model_var = tk.StringVar(value=skin.model())
         self.pressed_code = None
         self._sprites = {}
         self.fonts = load_fonts()
@@ -438,6 +439,12 @@ class Emulator:
         view.add_cascade(label="Calculator size", menu=size)
         view.add_command(label="Bigger", accelerator=MOD_NAME + "++", command=lambda: self.step_scale(1))
         view.add_command(label="Smaller", accelerator=MOD_NAME + "+-", command=lambda: self.step_scale(-1))
+        view.add_separator()
+        model = tk.Menu(view, tearoff=0)
+        for mid, lbl in (("cg100", "GRAPH MATH+ (CG100)"), ("cg50", "fx-CG50")):
+            model.add_radiobutton(label=lbl, variable=self.model_var, value=mid,
+                                  command=lambda m=mid: self.set_model(m))
+        view.add_cascade(label="Calculator model", menu=model)
         bar.add_cascade(label="View", menu=view)
         self.root.config(menu=bar)
         self.root.bind_all("<%s-n>" % MOD, lambda e: self.new_program())
@@ -674,6 +681,28 @@ class Emulator:
         self.top.itemconfigure(self.body_item, image=self._body)
         lx, ly = skin.to_view(skin.LCD[0], skin.LCD[1])
         self.top.coords(self.lcd_item, round(lx * scale), round(ly * scale))
+        self.calc_width = width
+        self.refresh_lcd()
+        self._apply_panels()
+
+    def set_model(self, name):
+        """View > Calculator model: swap the skin (CG100 procedural, CG50 image). The LCD,
+        the keyboard and every panel carry over; the CG50's keys are played from the computer
+        keyboard (it has no mouse hit-boxes yet)."""
+        if name == skin.model():
+            return
+        skin.set_model(name)
+        self.model_var.set(skin.model())
+        self._sprites.clear()
+        self.release()
+        self.scale = max(0.3, min(self._max_scale(), self.scale))
+        self.size_var.set(self._size_key(self.scale))
+        width, height = skin.view_size(self.scale)
+        self.top.configure(width=width, height=height)
+        self._body = ImageTk.PhotoImage(skin.render_body(self.scale))
+        self.top.itemconfigure(self.body_item, image=self._body)
+        lx, ly = skin.to_view(skin.LCD[0], skin.LCD[1])
+        self.top.coords(self.lcd_item, round(lx * self.scale), round(ly * self.scale))
         self.calc_width = width
         self.refresh_lcd()
         self._apply_panels()

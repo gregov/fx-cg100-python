@@ -243,6 +243,44 @@ KEYS.append((16, COLS[5], 443.3, R_SMALL, LIGHT, "pgup"))
 KEYS.append((26, COLS[5], 490.0, R_SMALL, LIGHT, "pgdn"))
 KEY_BY_CODE = {k[0]: k for k in KEYS}
 
+# ---- calculator model ------------------------------------------------------
+# Two skins share one interface. "cg100" is the procedural GRAPH MATH+ drawn by the
+# code in this file. "cg50" is an image skin: a photo of the fx-CG50 (skins/cg50/skin.png)
+# with its screen blanked, onto which the emulator paints the LCD. set_model() swaps the
+# geometry globals the renderers and the host (graphmath) read; the transform helpers
+# (view_size, to_view, from_view, lcd_geometry) and key_at work off those globals unchanged.
+# The CG50 has no key hit-boxes yet (KEYS empty), so its keys are played from the computer
+# keyboard, which is skin-independent; mouse clicks on it simply do nothing until measured.
+_CG50_PNG = os.path.join(os.path.dirname(__file__), "skins", "cg50", "skin.png")
+_CG50_IMG = None
+
+_PROFILES = {
+    "cg100": dict(VIEW=VIEW, LCD=LCD, LCD_PX=LCD_PX, DRAW_AREA=DRAW_AREA,
+                  KEYS=KEYS, KEY_BY_CODE=KEY_BY_CODE, PILL=PILL),
+    # Image is 339 x 716 px; the glass (detected from the photo) is x 34..305, y 93..245,
+    # and stands for the real 384 x 216-dot panel.
+    "cg50": dict(VIEW=(0, 0, 339, 716), LCD=(34, 93, 305, 245), LCD_PX=(384, 216),
+                 DRAW_AREA=(0, 0, 384, 192), KEYS=[], KEY_BY_CODE={}, PILL=(0, 0, -1, -1)),
+}
+_MODEL = "cg100"
+
+
+def models():
+    return ("cg100", "cg50")
+
+
+def model():
+    return _MODEL
+
+
+def set_model(name):
+    """Switch the active calculator. Reassigns the geometry globals for `name`."""
+    global _MODEL, VIEW, LCD, LCD_PX, DRAW_AREA, KEYS, KEY_BY_CODE, PILL
+    p = _PROFILES["cg50" if name == "cg50" else "cg100"]
+    _MODEL = "cg50" if name == "cg50" else "cg100"
+    VIEW, LCD, LCD_PX, DRAW_AREA = p["VIEW"], p["LCD"], p["LCD_PX"], p["DRAW_AREA"]
+    KEYS, KEY_BY_CODE, PILL = p["KEYS"], p["KEY_BY_CODE"], p["PILL"]
+
 
 def key_at(x, y):
     """getkey code of the key under design point (x, y), or None."""
@@ -593,8 +631,30 @@ def draw_pill(c):
     draw_icon(c, "pgdn", COLS[5], 490.0, R_SMALL, LIGHT)
 
 
+def _cg50_body(s):
+    """The fx-CG50 image skin, scaled to s px per unit (RGBA: corners stay transparent)."""
+    global _CG50_IMG
+    if _CG50_IMG is None:
+        _CG50_IMG = Image.open(_CG50_PNG).convert("RGBA")
+    return _CG50_IMG.resize(view_size(s), Image.LANCZOS)
+
+
+def _cg50_lcd(front, s):
+    """Paint the 384x192 drawing into the CG50 glass, keeping its aspect (the glass stands
+    for the 384x216 panel, so the drawing fills the width and is centred top-to-bottom)."""
+    gx0, gy0, gx1, gy1 = LCD
+    w, h = round((gx1 - gx0) * s), round((gy1 - gy0) * s)
+    im = Image.new("RGB", (w, h), (14, 15, 18))
+    fw, fh = w, round(w * 192 / 384)
+    method = Image.NEAREST if fw / 384 >= 2 else Image.BILINEAR
+    im.paste(front.resize((fw, fh), method), (0, (h - fh) // 2))
+    return im
+
+
 def render_body(s, ss=4):
-    """The whole calculator without the LCD, as an RGB image at s px per unit."""
+    """The whole calculator without the LCD, as an image at s px per unit."""
+    if _MODEL == "cg50":
+        return _cg50_body(s)
     k = s * ss
     vx0, vy0, vx1, vy1 = VIEW
     size = (round((vx1 - vx0) * k), round((vy1 - vy0) * k))
@@ -715,6 +775,8 @@ def lcd_bars(s, status, speed):
 def render_lcd(front, s, status="", speed=100):
     """Screen contents: Python's 384x192 drawing area between a status bar and a
     bottom bar. front is the RGB drawing; status is shown in the bottom bar."""
+    if _MODEL == "cg50":
+        return _cg50_lcd(front, s)
     w, h, k = lcd_geometry(s)
     im = Image.new("RGB", (w, h), (255, 255, 255))
     dx, dy, dx1, dy1 = DRAW_AREA
@@ -729,8 +791,13 @@ def render_lcd(front, s, status="", speed=100):
 
 
 if __name__ == "__main__":
+    # python3 emulator/skin.py out.png [scale] [cg100|cg50]
     scale = float(sys.argv[2]) if len(sys.argv) > 2 else 1.0
-    body = render_body(scale)
-    lcd = render_lcd(Image.new("RGB", (384, 192), (255, 255, 255)), scale, "running demo")
-    body.paste(lcd, (round((LCD[0] - VIEW[0]) * scale), round((LCD[1] - VIEW[1]) * scale)))
-    body.save(sys.argv[1] if len(sys.argv) > 1 else "skin-preview.png")
+    if len(sys.argv) > 3:
+        set_model(sys.argv[3])
+    body = render_body(scale).convert("RGBA")
+    demo = Image.new("RGB", (384, 192), (255, 255, 255))
+    ImageDraw.Draw(demo).ellipse([40, 20, 344, 172], outline=(0, 0, 0), width=3)
+    lcd = render_lcd(demo, scale, "running demo").convert("RGBA")
+    body.alpha_composite(lcd, (round((LCD[0] - VIEW[0]) * scale), round((LCD[1] - VIEW[1]) * scale)))
+    body.convert("RGB").save(sys.argv[1] if len(sys.argv) > 1 else "skin-preview.png")
