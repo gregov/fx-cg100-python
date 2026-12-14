@@ -67,6 +67,27 @@ if "matplotlib" in _firmware:
 gc.collect()
 sys.stdout.write("\x01M %d\n" % gc.mem_alloc())
 
+# The real fx-CG100 firmware lacks these builtins, though this emulator's fuller MicroPython
+# build provides several of them. Replace each with a stub that raises NameError, so a program
+# that uses one fails here just as it does on the device (the linter flags them too).
+# storage/probe measured the device's set. MicroPython will not let a core builtin be deleted
+# (delattr raises KeyError), but it does allow overriding one, which `input` above also relies on.
+# This runs after the firmware imports, which use none of them. compile() is in the set, but the
+# "main" mode below still needs it, so capture the real one before it is replaced.
+_compile = getattr(builtins, "compile", None)
+
+
+def _absent(_name):
+    def _stub(*a, **k):
+        raise NameError("name '%s' isn't defined" % _name)
+    return _stub
+
+
+for _n in ("bytearray", "memoryview", "frozenset", "enumerate", "filter",
+           "reversed", "property", "compile", "format"):
+    if hasattr(builtins, _n):
+        setattr(builtins, _n, _absent(_n))
+
 name = path.replace("\\", "/").rsplit("/", 1)[-1]   # also split Windows paths
 if name.endswith(".py"):
     name = name[:-3]
@@ -77,7 +98,7 @@ try:
     if mode == "main":
         with open(path) as f:
             source = f.read()
-        code = compile(source, path, "exec")
+        code = _compile(source, path, "exec")
         del source
         gc.collect()
         exec(code, {"__name__": "__main__"})
