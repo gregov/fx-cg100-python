@@ -12,6 +12,12 @@ TEAL = (35, 115, 130)
 CLAY = (175, 120, 75)
 DARK_CLAY = (125, 80, 45)
 WARN = (195, 35, 35)
+SAND = (223, 198, 150)
+SAND_D = (196, 168, 120)
+PALM = (70, 135, 65)
+PALM_D = (45, 95, 45)
+ZIG_LIT = (200, 150, 105)
+DOOR = (70, 45, 25)
 
 # Keypad codes (10*row + col)
 K_UP = 14
@@ -61,30 +67,68 @@ def draw_bar(x, y, label, val, max_val, col):
         fill_box(bx, y + 1, fill, 8, col)
     draw_string(bx + bw + 6, y, str(val), INK, "small")
 
-def draw_skyline(pop):
-    # Ground line at y=188
-    fill_box(0, 188, 384, 4, DARK_CLAY)
-    if pop <= 0:
-        return
-    # Central ziggurat (1 to 3 tiers based on pop)
-    tiers = 1 + min(2, pop // 70)
+def draw_palm(x, base):
+    # Slender trunk with a slight lean and a fan of fronds.
+    fill_box(x, base - 13, 2, 13, PALM_D)
+    set_pixel(x - 1, base - 12, PALM_D)
+    set_pixel(x + 2, base - 7, PALM_D)
+    ty = base - 13
+    cx = x + 1
+    fill_box(cx - 8, ty, 7, 2, PALM)
+    fill_box(cx + 2, ty, 7, 2, PALM)
+    fill_box(cx - 6, ty - 3, 5, 2, PALM)
+    fill_box(cx + 2, ty - 3, 5, 2, PALM)
+    fill_box(cx - 1, ty - 4, 3, 3, PALM_D)
+
+def draw_house(x, base, hh):
+    # Mud-brick house: sunlit left face, dark flat roof, doorway, window.
+    w = 16
+    fill_box(x, base - hh, w, hh, CLAY)
+    fill_box(x, base - hh, 2, hh, ZIG_LIT)
+    fill_box(x, base - hh, w, 2, DARK_CLAY)
+    fill_box(x + w // 2 - 2, base - 5, 4, 5, DOOR)
+    set_pixel(x + 4, base - hh + 5, DARK_CLAY)
+    set_pixel(x + w - 5, base - hh + 5, DARK_CLAY)
+
+def draw_ziggurat(cx, base, tiers):
+    step = 8
     for t in range(tiers):
-        w = 64 - t * 18
-        h = 9
-        zx = 192 - (w // 2)
-        zy = 188 - (t + 1) * h
-        fill_box(zx, zy, w, h, CLAY)
-        fill_box(zx, zy, w, 1, DARK_CLAY)
-        fill_box(zx, zy, 1, h, DARK_CLAY)
-    # Flanking mud-brick huts (up to 12)
-    huts = min(12, max(1, pop // 14))
-    offsets = (-52, 42, -74, 64, -96, 86, -118, 108, -140, 130, -162, 152)
-    for i in range(huts):
-        hx = 192 + offsets[i]
-        hh = 8 + (i % 3) * 3
-        hy = 188 - hh
-        fill_box(hx, hy, 14, hh, CLAY)
-        fill_box(hx + 5, hy + hh - 4, 3, 4, DARK_CLAY)
+        w = 72 - t * 16
+        zx = cx - w // 2
+        zy = base - (t + 1) * step
+        fill_box(zx, zy, w, step, CLAY)
+        fill_box(zx, zy, w, 2, ZIG_LIT)
+        fill_box(zx, zy, 2, step, DARK_CLAY)
+        fill_box(zx + w - 2, zy, 2, step, DARK_CLAY)
+    top = base - tiers * step
+    # Central stairway climbing every tier.
+    fill_box(cx - 2, top, 4, tiers * step, DARK_CLAY)
+    for s in range(tiers * step // 2):
+        set_pixel(cx - 1, top + s * 2, ZIG_LIT)
+    # Shrine crowning the summit.
+    fill_box(cx - 4, top - 5, 8, 5, CLAY)
+    fill_box(cx - 4, top - 5, 8, 1, DARK_CLAY)
+
+def draw_skyline(pop):
+    base = 189
+    # Desert ground band.
+    fill_box(0, base, 384, 192 - base, SAND_D)
+    fill_box(0, base - 2, 384, 2, SAND)
+    if pop <= 0:
+        # Fallen city: two broken walls on bare sand.
+        fill_box(186, base - 9, 3, 9, DARK_CLAY)
+        fill_box(193, base - 5, 3, 5, DARK_CLAY)
+        return
+    tiers = 1 + min(3, pop // 55)
+    draw_ziggurat(192, base, tiers)
+    draw_palm(138, base)
+    draw_palm(248, base)
+    # Rows of houses flanking the temple, growing with the city.
+    n = min(5, 1 + pop // 30)
+    for i in range(n):
+        hh = 9 + (i % 3) * 3
+        draw_house(112 - i * 20, base, hh)
+        draw_house(252 + i * 20, base, hh)
 
 def draw_report(yr, starved, imm, pop, acres, yld, rats, grain, plague):
     fill_box(0, 0, 384, 192, BG)
