@@ -43,6 +43,7 @@ else:
     STORAGE = os.path.join(ROOT, "storage")
 RUNTIME = os.path.join(HERE, "runtime")
 BOOTSTRAP = os.path.join(RUNTIME, "bootstrap.py")
+US = "\x1f"                                # field separator in the debugger protocol (runtime/_dbg.py)
 # Built by emulator/build_micropython.sh (AC-safe interrupts, native random).
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
@@ -496,6 +497,8 @@ class Emulator:
                                                "out": lambda: self.debug_cmd("o"),
                                                "stop": self.stop,
                                                "eval": self.debug_eval,
+                                               "frame": self.debug_frame,
+                                               "watch": self.debug_watch,
                                                "breakpoints": self.debug_breakpoints_changed},
                                     bg=BODY, mono=MONO, mod=MOD)
         shell = self.shell = tk.Frame(self.right, bg=BODY)
@@ -859,11 +862,11 @@ class Emulator:
         if not self.editor_var.get():
             return
         text = self.console.get("1.0", tk.END)
-        storage = os.path.realpath(STORAGE)
+        root = os.path.realpath(self.editor.storage)
         lines = [x for x in text.splitlines() if x.strip()]
         for path, line in reversed(re.findall(r'File "([^"]+)", line (\d+)', text)):
             real = os.path.realpath(path)
-            if real.startswith(storage + os.sep) and os.path.isfile(real):
+            if real.startswith(root + os.sep) and os.path.isfile(real):
                 self.editor.show_runtime_error(real, int(line), lines[-1] if lines else "")
                 return
 
@@ -974,6 +977,21 @@ class Emulator:
     def debug_eval(self, expr):
         if self.debugging and self.debug_stopped:
             self.reply("e " + expr)
+
+    def debug_frame(self, index):
+        """Select a stack frame: the hook resends that frame's variables and watch values."""
+        if self.debugging and self.debug_stopped:
+            self.reply("f %d" % index)
+
+    def debug_watch(self, exprs):
+        """Push the watch list to the hook, which evaluates it in the selected frame."""
+        if self.debugging and self.debug_stopped:
+            self.reply("w " + US.join(exprs))
+
+    def debug_push_watches(self):
+        exprs = list(self.editor.watches)
+        if exprs:
+            self.reply("w " + US.join(exprs))
 
     def debug_breakpoints_changed(self, path, lines):
         """A breakpoint was toggled. Only safe to send while parked: when the program runs
@@ -1151,10 +1169,19 @@ class Emulator:
             self.set_status("stopped at line %s" % line)
             # Re-sync breakpoints: any toggled while the program ran free arrive now.
             self.reply("b " + " ".join(str(n) for n in self.editor.breakpoints_for(self.debug_main)))
-        elif op == "L":                    # debugger: the stopped frame's variables
-            fields = cmd[1:].split("\x1f")[1:]
+            self.debug_push_watches()        # re-evaluate the watch list at this stop
+        elif op == "S":                    # debugger: the call stack (name, line per frame)
+            fields = cmd[1:].split(US)[1:]
+            frames = [(fields[i], int(fields[i + 1])) for i in range(0, len(fields) - 1, 2)]
+            self.editor.set_debug_stack(frames)
+        elif op == "L":                    # debugger: the selected frame's variables
+            fields = cmd[1:].split(US)[1:]
             pairs = [(fields[i], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
             self.editor.set_debug_locals(pairs)
+        elif op == "W":                    # debugger: the watch expressions' results
+            fields = cmd[1:].split(US)[1:]
+            values = [(fields[i], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
+            self.editor.set_watch_values(values)
         elif op == "V":                    # debugger: the result of an eval
             rest = cmd[1:].strip()
             ok, _, value = rest.partition(" ")

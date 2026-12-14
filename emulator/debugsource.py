@@ -12,7 +12,8 @@ host side instead rewrites the program's source before running it:
   hook hands back for the variables view and uses as the namespace for ``eval``;
 * the hook is given the ORIGINAL line number as a literal, so breakpoints and the
   current-line marker use the real source lines and no line map is needed;
-* ``_dbg_push``/``_dbg_pop`` track call depth, for Step Over and Step Out.
+* ``_dbg_push(name, _dbgf)``/``_dbg_pop()`` maintain the call stack (each frame's name
+  and its mirror dict), for Step Over, Step Out and the stack-trace view.
 
 The transformed text is fed straight to MicroPython (bootstrap.py "debug" mode); it is
 never shown to the user, who always sees the original file. The MicroPython side of the
@@ -150,7 +151,8 @@ class _Instrumenter:
         inner = self.body(f.body, FRAME, in_func=True)
         try_node = _stmt("try:\n pass\nfinally:\n _dbg_pop()")
         try_node.body = inner
-        f.body = [_stmt("%s = %s" % (FRAME, seed)), _stmt("_dbg_push()"), try_node]
+        f.body = [_stmt("%s = %s" % (FRAME, seed)),
+                  _stmt("_dbg_push(%r, %s)" % (f.name, FRAME)), try_node]
         return f
 
     def _loop_body(self, target, body, frame, in_func):

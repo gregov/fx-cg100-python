@@ -16,7 +16,7 @@ import sys
 import time
 import tkinter as tk
 import tkinter.font as tkfont
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import lint
 
@@ -100,20 +100,65 @@ class _Text(tk.Text):
         return result
 
 
+class _Tooltip:
+    """A small label shown under a widget on hover, so icon-only buttons stay discoverable."""
+
+    def __init__(self, widget, text):
+        self.widget, self.text, self.tip, self.job = widget, text, None, None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _e=None):
+        self._cancel()
+        self.job = self.widget.after(450, self._show)
+
+    def _show(self):
+        if self.tip or not self.widget.winfo_ismapped():
+            return
+        x = self.widget.winfo_rootx() + 4
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 3
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry("+%d+%d" % (x, y))
+        tk.Label(self.tip, text=self.text, bg="#2b2f36", fg="#ffffff",
+                 font=("Helvetica", 10), padx=6, pady=2).pack()
+
+    def _hide(self, _e=None):
+        self._cancel()
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+    def _cancel(self):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+
+
 class Editor(tk.Frame):
     def __init__(self, master, storage, linter, on_run=None, debug_cbs=None,
-                 bg="#f4f4f6", mono="Menlo", mod="Command"):
+                 on_root_change=None, bg="#f4f4f6", mono="Menlo", mod="Command"):
         """`on_run()` is called by the Run button. `debug_cbs` is a dict of callbacks for the
-        debugger (keys: debug, continue, step, next, out, stop, eval, breakpoints), supplied by
-        graphmath.py. `mono` is the monospace font family and `mod` the Tk name of the shortcut
-        key (Command on macOS, Control elsewhere)."""
+        debugger (keys: debug, continue, step, next, out, stop, eval, frame, watch,
+        breakpoints), supplied by graphmath.py. `on_root_change(path)` is called when the user
+        picks a different root folder (so the host can remember it). `mono` is the monospace
+        font family and `mod` the Tk name of the shortcut key (Command on macOS, Control
+        elsewhere).
+
+        The tree is browsed by LOGICAL path (symlinks left unresolved), so a folder may be
+        rooted anywhere and symlinked subfolders expand in place."""
         super().__init__(master, bg=bg)
         self.bg = bg
         self.mod = mod
-        self.storage = os.path.realpath(storage)
+        self.default_root = os.path.abspath(storage)
+        self.storage = self.default_root   # the current root; may be changed by the user
         self.linter = linter
         self.on_run = on_run
+        self.on_root_change = on_root_change
         self.debug_cbs = debug_cbs or {}
+        self.watches = []              # watch expressions, shown while a debug run is stopped
+        self.debug_stack = []          # the stopped program's call stack: (name, line) per frame
         self.breakpoints = {}          # realpath -> set of line numbers
         self.stop_lines = None         # lines that carry a stop point in the current debug run
         self.debug_at = None           # (realpath, line) the debugger is stopped at, or None
@@ -132,7 +177,10 @@ class Editor(tk.Frame):
 
         self.font = tkfont.Font(family=mono, size=12)
         self.small = tkfont.Font(family=mono, size=10)
+        self.small_bold = tkfont.Font(family=mono, size=10, weight="bold")
         self._build()
+        self._apply_files_pane()       # show the file panel; the debug pane stays hidden until a run
+        self._update_root_button()
         self.refresh_tree(force=True)
         self._show_buffer_state()
 
@@ -144,30 +192,49 @@ class Editor(tk.Frame):
 
         bar = tk.Frame(self, bg=self.bg)
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 4))
-        self.run_button = ttk.Button(bar, text="Run ▶", width=7, command=self._run_clicked)
-        self.run_button.pack(side=tk.LEFT)
-        self.debug_button = ttk.Button(bar, text="Debug", width=7, command=self._debug_clicked)
-        self.debug_button.pack(side=tk.LEFT, padx=(4, 0))
-        ttk.Button(bar, text="Save", width=6, command=self.save).pack(side=tk.LEFT, padx=(4, 0))
-        ttk.Button(bar, text="New program", command=self.new_program).pack(side=tk.LEFT, padx=(12, 0))
-        ttk.Button(bar, text="New file", command=self.new_file).pack(side=tk.LEFT, padx=(4, 0))
+        self._tips = []
+        # Icon toolbar, to save width. Each button carries a hover tooltip. The two side-panel
+        # toggles use half-filled squares to hint which side they control (left files, right debug).
+        self.files_shown = tk.BooleanVar(value=True)
+        self.debug_shown = tk.BooleanVar(value=False)
+        self.files_toggle = ttk.Checkbutton(bar, text="◧", width=3, style="Toolbutton",
+                                             variable=self.files_shown, command=self._apply_files_pane)
+        self.files_toggle.pack(side=tk.LEFT, padx=(0, 8))
+        self._tip(self.files_toggle, "File panel")
+        self.debug_toggle = ttk.Checkbutton(bar, text="◨", width=3, style="Toolbutton",
+                                             variable=self.debug_shown, command=self._apply_debug_pane)
+        self._tip(self.debug_toggle, "Debug panel")
 
-        # Debugger controls: hidden until a debug run stops at a line.
+        def tbutton(icon, tip, command, pad=(0, 0)):
+            b = ttk.Button(bar, text=icon, width=3, command=command)
+            b.pack(side=tk.LEFT, padx=pad)
+            self._tip(b, tip)
+            return b
+
+        self.run_button = tbutton("▶", "Run", self._run_clicked)
+        self.debug_button = tbutton("🐞", "Debug", self._debug_clicked, pad=(4, 0))
+        tbutton("💾", "Save", self.save, pad=(4, 0))
+        tbutton("＋", "New…", self._new_menu, pad=(12, 0))
+
+        # Debugger controls (icons), hidden until a debug run starts: Continue, Step over,
+        # Step into, Step out, Stop.
         self.debug_ctrls = tk.Frame(bar, bg=self.bg)
         self._dbg_buttons = {}
-        for key, label in (("continue", "Continue ▶▶"), ("step", "Step ↳"), ("next", "Over ↷"),
-                           ("out", "Out ↰"), ("stop", "Stop ■")):
-            b = ttk.Button(self.debug_ctrls, text=label, width=10,
+        for key, icon, tip in (("continue", "▶", "Continue"), ("next", "↷", "Step over"),
+                               ("step", "↳", "Step into"), ("out", "↰", "Step out"),
+                               ("stop", "■", "Stop")):
+            b = ttk.Button(self.debug_ctrls, text=icon, width=3,
                            command=lambda k=key: self._debug_cmd(k))
             b.pack(side=tk.LEFT, padx=(0, 3))
+            self._tip(b, tip)
             self._dbg_buttons[key] = b
         self.title_label = tk.Label(bar, bg=self.bg, fg="#333333", anchor="e", font=("Helvetica", 11, "bold"))
         self.title_label.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(8, 0))
 
-        panes = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
+        self.panes = panes = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
         panes.grid(row=1, column=0, sticky="nsew")
 
-        left = tk.Frame(panes, bg=self.bg)
+        self.files_frame = left = tk.Frame(panes, bg=self.bg)
         style = ttk.Style(self)
         # The native macOS theme follows the system's dark mode and cannot be recoloured, which
         # left dark scrollbars and buttons beside the light editor. clam can be.
@@ -179,6 +246,11 @@ class Editor(tk.Frame):
                         lightcolor="#e6e8ee", darkcolor="#e6e8ee", focuscolor="#e6e8ee", padding=(8, 3))
         style.map("TButton", background=[("active", "#d9dce4"), ("pressed", "#cdd1da")],
                   foreground=[("disabled", "#a0a5af")])
+        # The panel-collapse toggles: flat, and tinted when their panel is shown (selected).
+        style.configure("Toolbutton", background="#e6e8ee", foreground=TEXT_FG, bordercolor="#c8cbd2",
+                        lightcolor="#e6e8ee", darkcolor="#e6e8ee", focuscolor="#e6e8ee", padding=(8, 3), relief="flat")
+        style.map("Toolbutton", background=[("selected", "#c9dcfa"), ("active", "#d9dce4")],
+                  foreground=[("disabled", "#a0a5af")])
         style.configure("TEntry", fieldbackground=TEXT_BG, foreground=TEXT_FG, bordercolor="#c8cbd2")
         # Explicit colours: the system's dark mode would otherwise make these two lists dark
         # next to the light editor and Shell.
@@ -188,6 +260,16 @@ class Editor(tk.Frame):
             style.map(name + ".Treeview", background=[("selected", SEL_BG)],
                       foreground=[("selected", TEXT_FG)])
         style.configure("Problems.Treeview.Heading", background=GUTTER_BG, foreground="#555555")
+        # Root bar: which folder the file tree shows. Defaults to storage; the user can point
+        # it at any folder and come back to the default.
+        rootbar = tk.Frame(left, bg=self.bg)
+        rootbar.pack(side=tk.TOP, fill=tk.X, pady=(0, 3))
+        self.root_button = ttk.Button(rootbar, command=self._choose_root, style="Root.TButton")
+        self.root_button.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.root_home = ttk.Button(rootbar, text="⌂", width=2, command=self._root_to_default)
+        self.root_home.pack(side=tk.LEFT, padx=(3, 0))
+        style.configure("Root.TButton", anchor="w", padding=(6, 3))
+
         self.tree = ttk.Treeview(left, show="tree", selectmode="browse", style="Files.Treeview", height=10)
         self.tree.column("#0", width=150, minwidth=100)
         tree_scroll = ttk.Scrollbar(left, orient=tk.VERTICAL, command=self.tree.yview)
@@ -200,12 +282,11 @@ class Editor(tk.Frame):
         self.tree.bind("<Button-2>", self._tree_menu)
         self.tree.bind("<Button-3>", self._tree_menu)
         self.tree.bind("<Control-Button-1>", self._tree_menu)
-        panes.add(left, weight=0)
 
-        right = tk.Frame(panes, bg=self.bg)
+        self.center_frame = right = tk.Frame(panes, bg=self.bg)
         right.columnconfigure(0, weight=1)
         right.rowconfigure(1, weight=1)
-        panes.add(right, weight=1)
+        panes.add(right, weight=1)        # the editor stays; the side panes are added/removed
 
         # find bar (hidden until Cmd+F)
         self.find_bar = tk.Frame(right, bg=self.bg)
@@ -277,31 +358,83 @@ class Editor(tk.Frame):
         self.status = tk.Label(right, bg=self.bg, fg="#555555", anchor="w", font=("Helvetica", 11))
         self.status.grid(row=4, column=0, sticky="ew", pady=(3, 0))
 
-        # Variables panel: shown only while a debug run is stopped at a line.
-        self.debug_panel = tk.Frame(right, bg=self.bg)
+        # Debug panel: a collapsible pane on the right with the call stack, variables, watch
+        # and eval. Added to the PanedWindow only while a debug run is active.
+        self.debug_frame = tk.Frame(panes, bg=self.bg)
+        dbghead = tk.Frame(self.debug_frame, bg=self.bg)
+        dbghead.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(dbghead, text="Debugger", bg=self.bg, fg="#333333", anchor="w",
+                 font=("Helvetica", 11, "bold")).pack(side=tk.LEFT)
+        ttk.Button(dbghead, text="⟩", width=2,
+                   command=lambda: (self.debug_shown.set(False), self._apply_debug_pane())
+                   ).pack(side=tk.RIGHT)
+        self.debug_panel = tk.Frame(self.debug_frame, bg=self.bg)
+        self.debug_panel.pack(side=tk.TOP, fill=tk.BOTH, expand=True, pady=(4, 0))
         self.debug_panel.columnconfigure(0, weight=1)
+
+        def heading(row, text, pady=(0, 0)):
+            tk.Label(self.debug_panel, text=text, bg=self.bg, fg="#555555", anchor="w",
+                     font=("Helvetica", 11, "bold")).grid(row=row, column=0, columnspan=2,
+                                                           sticky="ew", pady=pady)
+
+        heading(0, "Call stack")
+        self.stack_view = ttk.Treeview(self.debug_panel, columns=("frame", "line"), show="headings",
+                                       height=4, selectmode="browse", style="Problems.Treeview")
+        self.stack_view.heading("frame", text="Frame")
+        self.stack_view.heading("line", text="Line")
+        self.stack_view.column("frame", width=150, minwidth=80)
+        self.stack_view.column("line", width=44, minwidth=38, stretch=False, anchor="e")
+        sscroll = ttk.Scrollbar(self.debug_panel, orient=tk.VERTICAL, command=self.stack_view.yview)
+        self.stack_view.configure(yscrollcommand=sscroll.set)
+        self.stack_view.grid(row=1, column=0, sticky="ew")
+        sscroll.grid(row=1, column=1, sticky="ns")
+        self.stack_view.bind("<<TreeviewSelect>>", self._stack_selected)
+
+        heading(2, "Variables", pady=(6, 0))
         self.vars = ttk.Treeview(self.debug_panel, columns=("name", "value"), show="headings",
                                  height=5, selectmode="browse", style="Problems.Treeview")
         self.vars.heading("name", text="Variable")
         self.vars.heading("value", text="Value")
-        self.vars.column("name", width=120, minwidth=60, stretch=False, anchor="w")
-        self.vars.column("value", width=360, minwidth=100)
+        self.vars.column("name", width=90, minwidth=50, stretch=False, anchor="w")
+        self.vars.column("value", width=150, minwidth=80)
         vscroll = ttk.Scrollbar(self.debug_panel, orient=tk.VERTICAL, command=self.vars.yview)
         self.vars.configure(yscrollcommand=vscroll.set)
-        self.vars.grid(row=0, column=0, sticky="ew")
-        vscroll.grid(row=0, column=1, sticky="ns")
+        self.vars.grid(row=3, column=0, sticky="ew")
+        vscroll.grid(row=3, column=1, sticky="ns")
+
+        watchhead = tk.Frame(self.debug_panel, bg=self.bg)
+        watchhead.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        tk.Label(watchhead, text="Watch", bg=self.bg, fg="#555555", anchor="w",
+                 font=("Helvetica", 11, "bold")).pack(side=tk.LEFT)
+        self.watch_var = tk.StringVar()
+        self.watch_entry = ttk.Entry(watchhead, textvariable=self.watch_var, font=self.small, width=18)
+        self.watch_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 4))
+        self.watch_entry.bind("<Return>", lambda e: self._watch_add())
+        ttk.Button(watchhead, text="＋", width=2, command=self._watch_add).pack(side=tk.LEFT)
+        self.watch_view = ttk.Treeview(self.debug_panel, columns=("expr", "value"), show="headings",
+                                       height=3, selectmode="browse", style="Problems.Treeview")
+        self.watch_view.heading("expr", text="Expression")
+        self.watch_view.heading("value", text="Value")
+        self.watch_view.column("expr", width=90, minwidth=50, stretch=False, anchor="w")
+        self.watch_view.column("value", width=150, minwidth=80)
+        wscroll = ttk.Scrollbar(self.debug_panel, orient=tk.VERTICAL, command=self.watch_view.yview)
+        self.watch_view.configure(yscrollcommand=wscroll.set)
+        self.watch_view.grid(row=5, column=0, sticky="ew")
+        wscroll.grid(row=5, column=1, sticky="ns")
+        self.watch_view.bind("<BackSpace>", lambda e: self._watch_remove())
+        self.watch_view.bind("<Delete>", lambda e: self._watch_remove())
+        self.watch_view.tag_configure("err", foreground=SEVERITY_COLOUR[lint.ERROR])
+
         evalrow = tk.Frame(self.debug_panel, bg=self.bg)
-        evalrow.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+        evalrow.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         tk.Label(evalrow, text="eval:", bg=self.bg, fg="#555555", font=("Helvetica", 11)).pack(side=tk.LEFT)
         self.eval_var = tk.StringVar()
         self.eval_entry = ttk.Entry(evalrow, textvariable=self.eval_var, font=self.small)
         self.eval_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 4))
         self.eval_entry.bind("<Return>", lambda e: self._eval_submit())
         self.eval_result = tk.Label(self.debug_panel, bg=self.bg, fg="#333333", anchor="w",
-                                    justify=tk.LEFT, font=self.small, wraplength=520)
-        self.eval_result.grid(row=2, column=0, columnspan=2, sticky="ew")
-        self.debug_panel.grid(row=5, column=0, sticky="ew", pady=(4, 0))
-        self.debug_panel.grid_remove()
+                                    justify=tk.LEFT, font=self.small, wraplength=240)
+        self.eval_result.grid(row=7, column=0, columnspan=2, sticky="ew")
 
         # tags, lowest priority first
         t = self.text
@@ -339,8 +472,10 @@ class Editor(tk.Frame):
         return bool(self.path) and bool(self.text.edit_modified())
 
     def inside(self, path):
-        real = os.path.realpath(path)
-        return real == self.storage or real.startswith(self.storage + os.sep)
+        # Logical containment, so a file reached through a symlinked subfolder of the root
+        # still counts as inside it (its real target may live elsewhere).
+        p = os.path.abspath(path)
+        return p == self.storage or p.startswith(self.storage + os.sep)
 
     def _show_buffer_state(self):
         if self.path:
@@ -391,7 +526,7 @@ class Editor(tk.Frame):
     def open_file(self, path, line=None, col=0):
         """Show `path` in the editor. False if the user cancelled (unsaved changes in the
         file that is open); True otherwise, also when the file cannot be shown."""
-        path = os.path.realpath(path)
+        path = os.path.abspath(path)
         if not self.inside(path) or not os.path.isfile(path):
             self.message.configure(text="Only files in the storage folder can be edited here.", fg="#8a6100")
             return True
@@ -527,12 +662,73 @@ class Editor(tk.Frame):
         self.text.edit_modified(False)
         self._settle()
 
+    # ---- root folder ----------------------------------------------------
+
+    def _choose_root(self):
+        start = self.storage if os.path.isdir(self.storage) else self.default_root
+        chosen = filedialog.askdirectory(title="Choose a folder to edit", initialdir=start, parent=self)
+        if chosen:
+            self.set_root(chosen)
+
+    def _root_to_default(self):
+        self.set_root(self.default_root)
+
+    def set_root(self, path):
+        """Point the file tree at `path` (its subfolders, symlinks included, expand in place)."""
+        new = os.path.abspath(path)
+        if not os.path.isdir(new) or new == self.storage:
+            return
+        self.storage = new
+        self._tree_sig = None
+        self.refresh_tree(force=True)
+        self._update_root_button()
+        if self.on_root_change:
+            self.on_root_change(new)
+
+    def _update_root_button(self):
+        name = os.path.basename(self.storage) or self.storage
+        self.root_button.configure(text="📁 " + name)
+        at_default = self.storage == self.default_root
+        self.root_home.state(["disabled"] if at_default else ["!disabled"])
+
+    # ---- toolbar helpers ------------------------------------------------
+
+    def _tip(self, widget, text):
+        self._tips.append(_Tooltip(widget, text))
+
+    def _new_menu(self):
+        """The ＋ toolbar button: a small menu, since New program/file/folder share one icon."""
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="New program…", command=self.new_program)
+        menu.add_command(label="New file…", command=self.new_file)
+        menu.add_command(label="New folder…", command=self.new_folder)
+        menu.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
+
+    # ---- collapsible side panels ----------------------------------------
+
+    def _apply_files_pane(self):
+        """Show or hide the left file panel, following the Files toggle."""
+        present = str(self.files_frame) in self.panes.panes()
+        if self.files_shown.get() and not present:
+            self.panes.insert(0, self.files_frame, weight=0)   # always the leftmost pane
+        elif not self.files_shown.get() and present:
+            self.panes.forget(self.files_frame)
+
+    def _apply_debug_pane(self):
+        """Show or hide the right debug panel, following the Debug toggle."""
+        present = str(self.debug_frame) in self.panes.panes()
+        if self.debug_shown.get() and not present:
+            self.panes.add(self.debug_frame, weight=0)         # always the rightmost pane
+        elif not self.debug_shown.get() and present:
+            self.panes.forget(self.debug_frame)
+
     # ---- file tree ------------------------------------------------------
 
     def _scan(self):
         rows = []
+        seen = set()                       # real paths of folders entered, to break symlink loops
 
-        def walk(folder):
+        def walk(folder, depth):
             try:
                 entries = sorted(os.scandir(folder), key=lambda e: (not e.is_dir(), e.name.lower()))
             except OSError:
@@ -540,11 +736,15 @@ class Editor(tk.Frame):
             for e in entries:
                 if e.name.startswith(".") or e.name == "__pycache__":
                     continue
-                isdir = e.is_dir(follow_symlinks=False)
+                isdir = e.is_dir()         # follows symlinks: a link to a folder reads as a folder
                 rows.append((folder, e.path, e.name, isdir))
-                if isdir:
-                    walk(e.path)
-        walk(self.storage)
+                if isdir and depth < 24:
+                    real = os.path.realpath(e.path)
+                    if real not in seen:
+                        seen.add(real)
+                        walk(e.path, depth + 1)
+        seen.add(os.path.realpath(self.storage))
+        walk(self.storage, 0)
         return rows
 
     def refresh_tree(self, force=False):
@@ -1043,21 +1243,95 @@ class Editor(tk.Frame):
         for name, value in pairs:
             self.vars.insert("", tk.END, values=(name, value))
 
+    def set_debug_stack(self, frames):
+        """Fill the call-stack view. `frames` is (name, line) per frame, outermost first (as
+        the hook sends it); the view shows the innermost frame at the top and selects it."""
+        self.debug_stack = list(frames)
+        self._stack_selecting = True
+        self.stack_view.delete(*self.stack_view.get_children())
+        for i in range(len(frames) - 1, -1, -1):        # innermost (most recent) at the top
+            name, line = frames[i]
+            self.stack_view.insert("", tk.END, iid=str(i), values=(name, line))
+        inner = len(frames) - 1
+        if inner >= 0:
+            self.stack_view.selection_set(str(inner))
+        self._stack_selecting = False
+
+    def _stack_selected(self, event=None):
+        if getattr(self, "_stack_selecting", False):
+            return
+        sel = self.stack_view.selection()
+        if not sel:
+            return
+        idx = int(sel[0])
+        if self.debug_cbs.get("frame"):
+            self.debug_cbs["frame"](idx)             # ask the hook for that frame's variables
+        if 0 <= idx < len(self.debug_stack):
+            self.goto(self.debug_stack[idx][1], focus=False)
+
+    # ---- watch ----------------------------------------------------------------
+
+    def _watch_add(self):
+        expr = self.watch_var.get().strip()
+        if not expr or expr in self.watches:
+            return
+        self.watches.append(expr)
+        self.watch_var.set("")
+        self._refresh_watch_view()
+        self._push_watches()
+
+    def _watch_remove(self):
+        sel = self.watch_view.selection()
+        if not sel:
+            return
+        i = int(sel[0])
+        if 0 <= i < len(self.watches):
+            del self.watches[i]
+            self._refresh_watch_view()
+            self._push_watches()
+        return "break"
+
+    def _refresh_watch_view(self, values=None):
+        """Redraw the watch rows. `values` is (ok|err, repr) per watch from the hook; without
+        it the values show as pending."""
+        self.watch_view.delete(*self.watch_view.get_children())
+        for i, expr in enumerate(self.watches):
+            if values and i < len(values):
+                ok, text = values[i]
+                tags = () if ok == "ok" else ("err",)
+            else:
+                text, tags = "…", ()
+            self.watch_view.insert("", tk.END, iid=str(i), values=(expr, text), tags=tags)
+
+    def set_watch_values(self, values):
+        self._refresh_watch_view(values)
+
+    def _push_watches(self):
+        if self.debug_cbs.get("watch"):
+            self.debug_cbs["watch"](list(self.watches))
+
     def show_eval_result(self, text):
         self.eval_result.configure(text=text)
 
     def start_debug(self):
-        """Show the debugger controls and variables panel."""
+        """Show the debugger controls and open the debug pane."""
         self.debug_ctrls.pack(side=tk.LEFT, padx=(12, 0))
-        self.debug_panel.grid()
+        self.debug_toggle.pack(side=tk.LEFT, padx=(0, 8))   # let the user collapse/expand the pane
+        self.debug_shown.set(True)
+        self._apply_debug_pane()
         self.eval_result.configure(text="")
         self.set_debug_locals([])
+        self.stack_view.delete(*self.stack_view.get_children())
+        self._refresh_watch_view()               # keep the watch list; its values are pending
 
     def end_debug(self):
         """Hide the debugger UI and clear its marks."""
         self.clear_debug_line()
         self.debug_ctrls.pack_forget()
-        self.debug_panel.grid_remove()
+        self.debug_shown.set(False)
+        self._apply_debug_pane()
+        self.debug_toggle.pack_forget()
+        self.debug_stack = []
 
     def set_debug_buttons(self, stopped):
         """Enable the step buttons only while stopped at a line; Stop is always available."""
@@ -1093,11 +1367,13 @@ class Editor(tk.Frame):
             y = info[1] + info[3] / 2
             if line in bps:                            # a breakpoint: a red dot in the click strip
                 c.create_oval(3, y - 4, 11, y + 4, fill="#d62f2f", outline="")
-            if worst.get(line):                        # a lint/run problem: a dot to its right
-                c.create_oval(15, y - 4, 23, y + 4, fill=SEVERITY_COLOUR[worst[line]], outline="")
             if line == stop_line:                      # the debugger's current line: a green arrow
-                c.create_polygon(27, y - 5, 27, y + 5, 36, y, fill="#2f9e2f", outline="")
-            c.create_text(48, y, text=str(line), anchor="e", font=self.small, fill=GUTTER_FG)
+                c.create_polygon(14, y - 5, 14, y + 5, 23, y, fill="#2f9e2f", outline="")
+            # A lint/run problem tints the line number (error red, warning orange) instead of a dot.
+            fill, font = GUTTER_FG, self.small
+            if line in worst:
+                fill, font = SEVERITY_COLOUR[worst[line]], self.small_bold
+            c.create_text(48, y, text=str(line), anchor="e", font=font, fill=fill)
             nxt = t.index("%s+1line" % index)
             if nxt == index or int(nxt.split(".")[0]) == line:
                 break
